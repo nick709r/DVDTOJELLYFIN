@@ -199,6 +199,8 @@
         <article class="card table-card"><p class="eyebrow">LIVE LOG</p><h2>Job events</h2><div id="diagnostics-log"></div></article>
       </section>
       <section id="page-tv-reviews" class="page hidden">
+        <div id="review-centre-v3" class="hidden" aria-live="polite"></div>
+        <div id="review-centre-legacy">
         <article class="card table-card">
           <div class="card-heading"><div><p class="eyebrow">ACTION REQUIRED</p><h2>Review Center</h2></div>
             <div><button id="identify-disc-open" class="button primary" type="button">Identify Disc</button> <button id="refresh-reviews" class="button secondary" type="button">Refresh</button></div>
@@ -241,6 +243,7 @@
           </article>
           <article id="tv-analysis-detail" class="card tv-detail hidden"></article>
         </details>
+        </div>
       </section>
       <section id="page-tv-validation" class="page hidden">
         <article class="card"><p class="eyebrow">PROCESSING</p><h2>Processing statistics</h2><div id="processing-statistics" class="tv-stat-grid"></div></article>
@@ -415,12 +418,18 @@
             <p class="hint">Disabling TV detection prevents TV analysis. Disabling evidence capture does not disable TV analysis or review plans.</p>
             <div class="policy-panel">
               <b>Current matching policy (read-only)</b>
-              <p>TV sensitivity: conservative, fixed by the V2 policy.</p>
-              <p>High confidence: ≥ 0.90 · Medium: ≥ 0.72 · Below 0.72: review required.</p>
+              <p>Engine sensitivity remains conservative and cannot be changed here.</p>
+              <p>Review Centre entry thresholds control which candidate state is shown; they do not alter matching scores.</p>
               <p>Episode match minimum confidence: 0.72 · Ambiguity margin: 0.12.</p>
               <p>Low-confidence and ambiguous/multipart matches remain review-gated. User overrides are enabled and audited.</p>
-              <p>Threshold editing is intentionally locked until calibration against a representative real-disc dataset; displayed scores are evidence rankings, not probabilities.</p>
             </div>
+            <h3>Review Centre confidence</h3>
+            <div class="form-row">
+              <label>Open directly in matching at<input name="tvReviewHighConfidenceThreshold" type="number" min="0" max="1" step="0.01" required></label>
+              <label>Show selected suggestion at<input name="tvReviewMediumConfidenceThreshold" type="number" min="0" max="1" step="0.01" required></label>
+            </div>
+            <label class="check"><input name="tvReviewShowLowConfidenceAlternatives" type="checkbox"> Show low-confidence candidates as possible matches</label>
+            <p class="hint">The medium threshold must be lower than the high threshold. These values affect the review presentation only and never relax publication validation.</p>
           </article>
           <article id="tv-metadata-settings" class="card settings-card tv-metadata-settings">
             <p class="eyebrow">METADATA &amp; IDENTIFICATION</p><h2>Metadata Providers</h2>

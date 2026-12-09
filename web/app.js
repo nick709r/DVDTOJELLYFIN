@@ -1,3 +1,5 @@
+import { createReviewCentre3 } from "./review-centre.js";
+
 const $ = (selector) => document.querySelector(selector);
 const state = { page: "dashboard", statsRange: "7d", metricsStream: null, statusStream: null, manualMusicMetadata: null, currentActiveJob: null, currentRuntimeStatus: "idle", statusEventVersion: 0, diagnosticsJobId: "", diagnosticsRefreshTimer: null, dashboardAttentionTimer: null, dashboardRequestId: 0, dashboardAttentionRequestId: 0, diagnosticsRequestId: 0, tvReviewsRequestId: 0, reviewCentreRequestId: 0, reviewJobsRequestId: 0, tvAnalysisRequestId: 0, tvMatchingRequestId: 0, chartRequestId: 0, storageManagerRequestId: 0, storageDashboardLastLoadedAt: 0, outputDestinations: null, legacyOutputPaths: {}, directoryPickerTarget: null, tvDeleteJobId: null, reviewDeletionTarget: null, orphanCleanupReport: null, storageCleanupCategory: null };
 let capabilityReportLoaded = false;
@@ -190,6 +192,13 @@ function escapeHtml(value) {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[char]);
 }
+
+const reviewCentre3 = createReviewCentre3({
+  api,
+  notify,
+  showPage,
+  formatDuration
+});
 
 function parseDiagnosticMessage(message) {
   try {
@@ -1911,7 +1920,7 @@ function renderTvMatchingTask(entry) {
     </section>` : ""}
     ${renderTvConflictHistory(conflictHistory)}
     <div class="tv-disc-actions">
-      <button type="button" class="button primary tv-task-open">${canMap ? "Open Matching" : "Identify Series"}</button>
+      <button type="button" class="button primary tv-task-open" data-review3-task="${escapeHtml(task.jobId)}">${canMap ? "Review Disc" : "Identify & Match"}</button>
       <button type="button" class="button secondary tv-identify" data-task-id="${escapeHtml(task.jobId)}" data-fingerprint="${escapeHtml(task.fingerprint)}" data-suggested="${escapeHtml(task.source.label || "")}">${series ? "Change Identification" : "Search for Series"}</button>
       ${progress.matchedCount > 0 && progress.unmatchedCount > 0
         ? `<button type="button" class="button danger tv-delete-unmatched">Delete unmatched tracks</button>` : ""}
@@ -2248,6 +2257,10 @@ document.addEventListener("click", async (event) => {
   }
   const openButton = event.target.closest(".tv-task-open");
   if (openButton) {
+    if (openButton.dataset.review3Task) {
+      reviewCentre3.open(openButton.dataset.review3Task);
+      return;
+    }
     const card = openButton.closest(".tv-matching-task");
     const panel = card.querySelector("[data-matching-panel]");
     panel.classList.toggle("hidden");
@@ -2446,7 +2459,8 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
   }));
   if (awaitingConfirmation) reviewJobUi.set(item.id, { candidates: reviewCandidates, selected: null });
   const actions = item.status === "pending"
-    ? `${awaitingConfirmation
+    ? `${item.discType !== "audio_cd" ? `<button class="button secondary review-job-action" data-action="reclassify-tv" data-id="${escapeHtml(item.id)}">This is a TV Disc</button>` : ""}
+      ${awaitingConfirmation
       ? `<button class="button primary review-job-action" data-action="confirm-continue" data-id="${escapeHtml(item.id)}">${REVIEW_LABELS.confirmContinue}</button>`
       : `<button class="button secondary review-job-action" data-action="open" data-id="${escapeHtml(item.id)}">Edit Title</button>
       <button class="button primary review-job-action" data-action="continue" data-id="${escapeHtml(item.id)}">${needsMovieConfirmation ? "Publish Confirmed Movie" : "Approve &amp; Continue"}</button>`}
@@ -2784,6 +2798,12 @@ async function loadSettings() {
   renderOutputProfiles();
   form.elements.namedItem("tvDetectionEnabled").checked = data.settings.tvDetectionEnabled;
   form.elements.namedItem("tvValidationLoggingEnabled").checked = data.settings.tvValidationLoggingEnabled;
+  form.elements.namedItem("tvReviewHighConfidenceThreshold").value =
+    data.settings.tvReviewHighConfidenceThreshold ?? 0.9;
+  form.elements.namedItem("tvReviewMediumConfidenceThreshold").value =
+    data.settings.tvReviewMediumConfidenceThreshold ?? 0.72;
+  form.elements.namedItem("tvReviewShowLowConfidenceAlternatives").checked =
+    data.settings.tvReviewShowLowConfidenceAlternatives !== false;
   form.elements.namedItem("storageWarningThresholdGb").value =
     data.settings.storageWarningThresholdGb === null ? "null" : String(data.settings.storageWarningThresholdGb);
   form.elements.namedItem("autoWarnLargeReviewQueues").checked = data.settings.autoWarnLargeReviewQueues;
@@ -3237,12 +3257,13 @@ function showPage(page, activeNavButton = null) {
     refreshStoragePathDiagnostics().catch((error) => notify(error.message, true));
   }
   if (page === "history") refreshHistory().catch((error) => notify(error.message, true));
-  if (page === "tv-reviews" && $("#page-tv-analysis").open) {
+  const reviewWorkspaceRoute = page === "tv-reviews" && location.hash.startsWith("#/review/tv/");
+  if (page === "tv-reviews" && !reviewWorkspaceRoute && $("#page-tv-analysis").open) {
     loadTvAnalysis().catch((error) => notify(error.message, true));
     loadTvMatching().catch((error) => notify(error.message, true));
   }
-  if (page === "tv-reviews") loadTvReviews().catch((error) => notify(error.message, true));
-  if (page === "tv-reviews") loadReviewCentre().catch((error) => notify(error.message, true));
+  if (page === "tv-reviews" && !reviewWorkspaceRoute) loadTvReviews().catch((error) => notify(error.message, true));
+  if (page === "tv-reviews" && !reviewWorkspaceRoute) loadReviewCentre().catch((error) => notify(error.message, true));
   if (page === "tv-validation") {
     loadTvValidation().catch((error) => notify(error.message, true));
     loadStatistics().catch((error) => notify(error.message, true));
@@ -3394,6 +3415,13 @@ $("#review-jobs-list").addEventListener("click", async (event) => {
       ui.candidates = await runReviewSearch("movie", query,
         card.querySelector("[data-review-status]"), card.querySelector("[data-review-results]"));
       reviewJobUi.set(id, ui);
+      return;
+    }
+    if (action === "reclassify-tv") {
+      if (!confirm("Correct this disc classification to TV? Its preserved title will move into a TV workspace. Reinsert the disc if additional TV titles still need to be extracted.")) return;
+      const result = await api(`/api/v1/review-jobs/${encodeURIComponent(id)}/reclassify-tv`, { method: "POST" });
+      notify(result.message);
+      if (result.task?.jobId) reviewCentre3.open(result.task.jobId);
       return;
     }
     if (action === "confirm-continue") {
@@ -4057,6 +4085,10 @@ $("#settings-form").addEventListener("submit", async (event) => {
     lidarrEnabled: form.elements.namedItem("lidarrEnabled").checked,
     tvDetectionEnabled: form.elements.namedItem("tvDetectionEnabled").checked,
     tvValidationLoggingEnabled: form.elements.namedItem("tvValidationLoggingEnabled").checked,
+    tvReviewHighConfidenceThreshold: Number(values.get("tvReviewHighConfidenceThreshold")),
+    tvReviewMediumConfidenceThreshold: Number(values.get("tvReviewMediumConfidenceThreshold")),
+    tvReviewShowLowConfidenceAlternatives:
+      form.elements.namedItem("tvReviewShowLowConfidenceAlternatives").checked,
     storageWarningThresholdGb: values.get("storageWarningThresholdGb") === "null"
       ? null
       : Number(values.get("storageWarningThresholdGb")),
@@ -4316,3 +4348,4 @@ async function initialize() {
 }
 
 initialize();
+reviewCentre3.handleRoute();

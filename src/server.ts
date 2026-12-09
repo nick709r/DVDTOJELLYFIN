@@ -939,6 +939,112 @@ app.post<{ Params: { id: string }; Body: unknown }>("/api/v1/review-jobs/:id/met
   }
 });
 
+app.post<{ Params: { id: string } }>("/api/v1/review-jobs/:id/reclassify-tv", async (request, reply) => {
+  const reviewJob = repositories.reviewJobs.get(request.params.id);
+  if (!reviewJob) return reply.code(404).send({ error: "Review job not found" });
+  if (reviewJob.status !== "pending") {
+    return reply.code(409).send({ error: "Only a pending preserved-media review can be reclassified" });
+  }
+  const originalJob = jobDetails(reviewJob.originalJobId)?.job;
+  if (!originalJob?.discFingerprint) {
+    return reply.code(409).send({ error: "This review does not retain a disc fingerprint for safe TV reclassification" });
+  }
+  if (repositories.tvMatchingTasks.get(originalJob.id)) {
+    return reply.code(409).send({ error: "This disc already has a TV matching task" });
+  }
+  try {
+    const entries = await readdir(resolve(reviewJob.storagePath, "media"), { withFileTypes: true });
+    const files = entries.filter((entry) => entry.isFile() && !entry.isSymbolicLink());
+    if (files.length !== 1) {
+      return reply.code(409).send({
+        error: "This preserved review must contain exactly one staged title before it can be reclassified as TV"
+      });
+    }
+    const stagedFile = resolve(reviewJob.storagePath, "media", files[0]!.name);
+    const stagedInfo = await lstat(stagedFile);
+    if (!stagedInfo.isFile() || stagedInfo.isSymbolicLink() || stagedInfo.size < 1024) {
+      return reply.code(409).send({ error: "The preserved title is missing or invalid" });
+    }
+    const fingerprint = originalJob.discFingerprint;
+    const username = repositories.setup.get().adminUsername;
+    if (!username) return reply.code(503).send({ error: "Administrator identity is unavailable" });
+    repositories.discRecovery.recordDetection(fingerprint, "dvd", "tv_series");
+    const recovery = repositories.discRecovery.update(fingerprint, {
+      finalMediaType: "tv_series",
+      identifiedBy: null,
+      mediaTypeOverrideAudit: {
+        username,
+        reason: "Corrected from movie review to TV disc in Review Centre"
+      }
+    });
+    if (!recovery) return reply.code(409).send({ error: "Disc recovery could not be updated" });
+    const durationValue = reviewJob.metadata.durationSeconds;
+    const durationSeconds = typeof durationValue === "number" && Number.isFinite(durationValue) &&
+      durationValue > 0 ? durationValue : 0;
+    const relativeFile = relative(reviewJob.storagePath, stagedFile);
+    const title = reviewJob.metadata.title || reviewJob.metadata.suggestedTitle ||
+      reviewJob.discLabel || "Title 1";
+    const task = repositories.tvMatchingTasks.create({
+      jobId: originalJob.id,
+      fingerprint,
+      status: "awaiting-identification",
+      stagingPath: reviewJob.storagePath,
+      source: {
+        sourceId: `review-job:${reviewJob.id}`,
+        providerId: "source.video-dvd.review-job",
+        mediaKind: "dvd",
+        label: reviewJob.discLabel ?? String(title),
+        manifest: {
+          mediaKind: "dvd",
+          attributes: { reviewJobReclassification: true, originalMediaType: "movie" },
+          items: [{
+            id: "1",
+            kind: "episode-candidate",
+            title: String(title),
+            ...(durationSeconds ? { durationSeconds } : {})
+          }]
+        }
+      },
+      diagnostics: {
+        status: "reclassified-from-movie",
+        reclassifiedFrom: "review-job",
+        steps: [{
+          name: "Media type correction",
+          status: "matched",
+          detail: "Reviewer corrected this preserved movie title to a TV disc."
+        }]
+      },
+      files: { "1": relativeFile },
+      assignments: [{
+        trackId: "1",
+        title: String(title),
+        durationSeconds,
+        episodeCandidates: []
+      }]
+    });
+    repositories.reviewJobs.update(reviewJob.id, {
+      status: "dismissed",
+      notificationActive: false,
+      failureReason: "Reclassified to TV and moved into the TV Disc Workspace",
+      failureStage: "media-type-correction",
+      metadata: {
+        ...reviewJob.metadata,
+        reclassifiedMediaType: "tv_series",
+        reclassifiedToTaskId: task.jobId
+      }
+    });
+    events.emit("status");
+    return {
+      task,
+      message: "The preserved title is now in the TV Disc Workspace. Reinsert the disc later if more TV titles need to be extracted.",
+      workspaceUrl: `#/review/tv/${encodeURIComponent(task.jobId)}`
+    };
+  } catch (error) {
+    app.log.error({ err: error, reviewJobId: reviewJob.id }, "Movie review could not be reclassified as TV");
+    return reply.code(500).send({ error: error instanceof Error ? error.message : "Review reclassification failed" });
+  }
+});
+
 app.post<{ Params: { id: string } }>("/api/v1/review-jobs/:id/continue", {
   config: { rateLimit: { max: 120, timeWindow: "1 minute" } }
 }, async (request, reply) => {
@@ -1562,6 +1668,213 @@ app.get("/api/v1/tv/matching", async () => ({
   })))
 }));
 
+function tvWorkspaceRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+function tvWorkspaceArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function tvWorkspaceNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function tvWorkspaceText(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+async function tvWorkspaceEpisodes(task: TvMatchingTask, recovery: DiscRecovery | undefined) {
+  const episodes = new Map<number, {
+    id: string;
+    seasonNumber: number;
+    episodeNumber: number;
+    title: string;
+    runtimeSeconds?: number;
+    assignedTrackIds: string[];
+  }>();
+  for (const assignment of task.assignments) {
+    for (const candidate of assignment.episodeCandidates) {
+      for (const episode of candidate.episodes) {
+        if (!Number.isInteger(episode.episodeNumber)) continue;
+        const key = episode.episodeNumber;
+        const current = episodes.get(key);
+        episodes.set(key, {
+          id: `${episode.seasonNumber}-${key}`,
+          seasonNumber: episode.seasonNumber,
+          episodeNumber: key,
+          title: episode.title ?? current?.title ?? `Episode ${key}`,
+          ...(current?.runtimeSeconds === undefined ? {} : { runtimeSeconds: current.runtimeSeconds }),
+          assignedTrackIds: current?.assignedTrackIds ?? []
+        });
+      }
+    }
+  }
+  for (const assignment of task.assignments) {
+    for (const episode of assignment.selectedEpisodes ?? []) {
+      if (!Number.isInteger(episode.episodeNumber)) continue;
+      const current = episodes.get(episode.episodeNumber);
+      episodes.set(episode.episodeNumber, {
+        id: `${episode.seasonNumber}-${episode.episodeNumber}`,
+        seasonNumber: episode.seasonNumber,
+        episodeNumber: episode.episodeNumber,
+        title: episode.title ?? current?.title ?? `Episode ${episode.episodeNumber}`,
+        ...(current?.runtimeSeconds === undefined ? {} : { runtimeSeconds: current.runtimeSeconds }),
+        assignedTrackIds: [...new Set([...(current?.assignedTrackIds ?? []), assignment.trackId])]
+      });
+    }
+  }
+
+  let guideError: string | undefined;
+  if (recovery?.providerId && recovery.seasonNumber !== null &&
+    ["tvdb", "tmdb", "imdb"].includes(recovery.metadataProvider)) {
+    const settings = getSettings();
+    const configuredProviderId = recovery.metadataProvider === "tvdb" ? "tvdb" : "tmdb-tv";
+    const apiKey = settings.tvMetadataProviderApiKeys[configuredProviderId] ?? "";
+    if (settings.tvMetadataLookupEnabled && settings.tvMetadataProviderEnabled[configuredProviderId] && apiKey) {
+      try {
+        let providerSeriesId = recovery.providerId;
+        if (recovery.metadataProvider === "imdb") {
+          const series = await tvMetadataProviderRegistry.lookupImdbId(providerSeriesId, apiKey);
+          providerSeriesId = tvWorkspaceText(series?.identifiers?.tmdbTvId) ?? "";
+        }
+        if (providerSeriesId) {
+          const guide = await tvMetadataProviderRegistry.lookupEpisodesById(
+            configuredProviderId, providerSeriesId, recovery.seasonNumber, apiKey);
+          for (const episode of guide) {
+            const current = episodes.get(episode.episodeNumber);
+            episodes.set(episode.episodeNumber, {
+              id: `${episode.seasonNumber}-${episode.episodeNumber}`,
+              seasonNumber: episode.seasonNumber,
+              episodeNumber: episode.episodeNumber,
+              title: episode.title || current?.title || `Episode ${episode.episodeNumber}`,
+              ...(current?.runtimeSeconds === undefined ? {} : { runtimeSeconds: current.runtimeSeconds }),
+              assignedTrackIds: current?.assignedTrackIds ?? []
+            });
+          }
+        } else {
+          guideError = "The provider series ID could not be resolved.";
+        }
+      } catch (error) {
+        guideError = error instanceof Error ? error.message : "Episode guide is unavailable";
+      }
+    }
+  }
+  return { episodes: [...episodes.values()].sort((left, right) => left.episodeNumber - right.episodeNumber), guideError };
+}
+
+app.get<{ Params: { id: string } }>("/api/v1/tv/matching/:id/workspace", async (request, reply) => {
+  const task = repositories.tvMatchingTasks.get(request.params.id);
+  if (!task) return reply.code(404).send({ error: "TV matching task was not found" });
+  const recovery = repositories.discRecovery.get(task.fingerprint);
+  const diagnostics = tvWorkspaceRecord(task.diagnostics);
+  const seriesCandidates = tvWorkspaceArray(diagnostics.seriesCandidates).flatMap((value, index) => {
+    const candidate = tvWorkspaceRecord(value);
+    const title = tvWorkspaceText(candidate.title);
+    if (!title) return [];
+    const providerId = tvWorkspaceText(candidate.providerId);
+    const seriesId = tvWorkspaceText(candidate.seriesId);
+    return [{
+      id: `${providerId ?? "series"}:${seriesId ?? title}:${index}`,
+      title,
+      ...(providerId ? { provider: providerId } : {}),
+      ...(seriesId ? { providerId: seriesId } : {}),
+      ...(tvWorkspaceNumber(candidate.year) === undefined ? {} : { year: tvWorkspaceNumber(candidate.year) }),
+      confidence: Math.max(0, Math.min(1, tvWorkspaceNumber(candidate.confidence) ?? 0))
+    }];
+  });
+  const selected = tvWorkspaceRecord(diagnostics.selected);
+  const selectedTitle = tvWorkspaceText(recovery?.seriesName) ?? tvWorkspaceText(selected.title);
+  const matchingCandidate = seriesCandidates.find((candidate) =>
+    candidate.title === selectedTitle || candidate.providerId === recovery?.providerId) ?? seriesCandidates[0];
+  const confidence = matchingCandidate?.confidence ??
+    tvWorkspaceNumber(diagnostics.confidence);
+  const settings = getSettings();
+  const confidenceBand = confidence === undefined ? "low"
+    : confidence >= settings.tvReviewHighConfidenceThreshold ? "high"
+      : confidence >= settings.tvReviewMediumConfidenceThreshold ? "medium" : "low";
+  const progress = tvMatchingProgress(task.assignments);
+  const artwork = recovery?.artworkReferences ?? [];
+  const artworkUrl = (...kinds: string[]) => artwork.find((asset) => kinds.includes(asset.kind))?.url;
+  const importedMetadata = tvWorkspaceRecord(recovery?.importedMetadata);
+  const evidence = tvWorkspaceArray(diagnostics.steps).flatMap((value) => {
+    const step = tvWorkspaceRecord(value);
+    return step.status === "matched" && tvWorkspaceText(step.detail)
+      ? [{ message: tvWorkspaceText(step.detail)!, category: tvWorkspaceText(step.name) ?? "Identification", type: "positive" }]
+      : [];
+  });
+  const guide = await tvWorkspaceEpisodes(task, recovery);
+  const conflicts = task.assignments.some((assignment) => assignment.confirmed)
+    ? await conflictsForTask(task) : [];
+  return {
+    task: {
+      id: task.jobId,
+      revision: task.updatedAt,
+      status: task.status,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      sourceLabel: task.source.label ?? null,
+      progress
+    },
+    identification: {
+      seriesName: selectedTitle ?? null,
+      provider: recovery?.metadataProvider ?? tvWorkspaceText(selected.providerId) ?? null,
+      providerId: recovery?.providerId ?? tvWorkspaceText(selected.seriesId) ?? null,
+      year: tvWorkspaceNumber(importedMetadata.year) ?? tvWorkspaceNumber(selected.year) ?? null,
+      seasonNumber: recovery?.seasonNumber ?? tvWorkspaceNumber(selected.seasonNumber) ?? null,
+      discNumber: recovery?.discNumber ?? tvWorkspaceNumber(selected.discNumber) ?? null,
+      discName: recovery?.discName ?? null,
+      confidence: confidence ?? null,
+      confidenceBand,
+      accepted: recovery?.identifiedBy === "user",
+      overview: tvWorkspaceText(importedMetadata.overview) ?? null,
+      artwork: {
+        poster: recovery ? artworkUrl("poster", "season-poster") ?? null : null,
+        backdrop: recovery ? artworkUrl("backdrop", "fanart") ?? null : null,
+        seasonPoster: recovery ? artworkUrl("season-poster") ?? null : null
+      }
+    },
+    candidates: seriesCandidates,
+    evidence: {
+      summary: evidence.slice(0, 4).map((item) => item.message),
+      details: evidence
+    },
+    tracks: task.assignments.map((assignment) => ({
+      trackId: assignment.trackId,
+      title: assignment.title,
+      durationSeconds: assignment.durationSeconds,
+      resolution: assignment.resolution ?? null,
+      selectedEpisodes: assignment.selectedEpisodes ?? [],
+      confirmed: assignment.confirmed === true,
+      candidates: assignment.episodeCandidates.map((candidate) => ({
+        episodes: candidate.episodes,
+        confidence: candidate.confidence,
+        assignmentMethod: candidate.assignmentMethod ?? "runtime-matching",
+        evidence: candidate.evidence ?? []
+      })),
+      previewUrl: `/api/v1/tv/matching/${encodeURIComponent(task.jobId)}/preview/${encodeURIComponent(assignment.trackId)}`,
+      thumbnailUrl: `/api/v1/tv/matching/${encodeURIComponent(task.jobId)}/thumbnail/${encodeURIComponent(assignment.trackId)}`
+    })),
+    episodes: guide.episodes,
+    episodeGuideError: guide.guideError ?? null,
+    conflicts,
+    completedDiscHistory: completedTvDiscHistoryForTask(task),
+    capabilities: {
+      canPreview: true,
+      canBulkAssign: task.status !== "processing" && task.status !== "completed",
+      canPublish: task.status !== "processing" && task.status !== "completed" &&
+        progress.fullyMatched && conflicts.length === 0,
+      requiresIdentificationConfirmation: confidenceBand !== "high" && recovery?.identifiedBy !== "user"
+    },
+    thresholds: {
+      high: settings.tvReviewHighConfidenceThreshold,
+      medium: settings.tvReviewMediumConfidenceThreshold,
+      showLowConfidenceAlternatives: settings.tvReviewShowLowConfidenceAlternatives
+    }
+  };
+});
+
 app.get<{ Params: { id: string } }>("/api/v1/tv/matching/:id", async (request, reply) => {
   const task = repositories.tvMatchingTasks.get(request.params.id);
   if (!task) return reply.code(404).send({ error: "TV matching task was not found" });
@@ -1758,6 +2071,80 @@ async function tvTrackPreviewPath(task: TvMatchingTask, trackId: string, sourceP
     throw error;
   }
 }
+
+async function tvTrackThumbnailPath(task: TvMatchingTask, trackId: string, sourcePath: string): Promise<string> {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(trackId)) throw new Error("Track identifier is invalid");
+  const previewDirectory = resolve(task.stagingPath, ".previews");
+  await mkdir(previewDirectory, { recursive: true, mode: 0o750 });
+  const previewInfo = await lstat(previewDirectory);
+  if (!previewInfo.isDirectory() || previewInfo.isSymbolicLink()) {
+    throw new Error("TV preview directory is not a regular directory");
+  }
+  const destination = resolve(previewDirectory, `${trackId}.jpg`);
+  try {
+    const cached = await lstat(destination);
+    if (!cached.isFile() || cached.isSymbolicLink() || cached.size < 256) {
+      throw new Error("Cached TV thumbnail is invalid");
+    }
+    return destination;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (error instanceof Error && error.message === "Cached TV thumbnail is invalid") await unlink(destination);
+      else throw error;
+    }
+  }
+  const duration = task.assignments.find((assignment) => assignment.trackId === trackId)?.durationSeconds ?? 0;
+  const offset = Math.max(0, Math.floor(duration * 0.35));
+  const temporary = resolve(previewDirectory, `${trackId}.${randomUUID()}.tmp.jpg`);
+  try {
+    await runProcess(process.env.FFMPEG_COMMAND ?? "ffmpeg", [
+      "-hide_banner", "-nostdin", "-y",
+      ...(offset ? ["-ss", String(offset)] : []),
+      "-i", sourcePath,
+      "-frames:v", "1",
+      "-vf", "scale=640:-2:force_original_aspect_ratio=decrease",
+      "-q:v", "4",
+      temporary
+    ], { timeoutMs: 60_000 });
+    const generated = await lstat(temporary);
+    if (!generated.isFile() || generated.isSymbolicLink() || generated.size < 256) {
+      throw new Error("FFmpeg produced an invalid thumbnail");
+    }
+    await rename(temporary, destination);
+    return destination;
+  } catch (error) {
+    try {
+      await unlink(temporary);
+    } catch (cleanupError) {
+      if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
+        app.log.error({ err: cleanupError, path: temporary }, "Failed to clean incomplete TV thumbnail");
+      }
+    }
+    throw error;
+  }
+}
+
+app.get<{ Params: { id: string; trackId: string } }>("/api/v1/tv/matching/:id/thumbnail/:trackId", async (request, reply) => {
+  const task = repositories.tvMatchingTasks.get(request.params.id);
+  if (!task) return reply.code(404).send({ error: "TV matching task was not found" });
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(request.params.trackId) ||
+    !task.assignments.some((assignment) => assignment.trackId === request.params.trackId)) {
+    return reply.code(404).send({ error: "TV track was not found" });
+  }
+  try {
+    const staged = await resolveStagedTvTrack(task, request.params.trackId);
+    const thumbnail = await tvTrackThumbnailPath(task, request.params.trackId, staged.path);
+    return reply
+      .header("Content-Type", "image/jpeg")
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .send(createReadStream(thumbnail));
+  } catch (error) {
+    app.log.warn({ err: error, jobId: task.jobId, trackId: request.params.trackId },
+      "Staged TV thumbnail could not be created");
+    return reply.code(500).send({ error: "Staged track thumbnail failed" });
+  }
+});
 
 app.get<{ Params: { id: string; trackId: string } }>("/api/v1/tv/matching/:id/preview/:trackId", async (request, reply) => {
   const task = repositories.tvMatchingTasks.get(request.params.id);
@@ -2612,6 +2999,10 @@ app.get("/api/v1/tv/metadata", async () => {
         high: tvWorkflowPolicy.highConfidence,
         medium: tvWorkflowPolicy.mediumConfidence
       },
+      reviewEntryThresholds: {
+        high: settings.tvReviewHighConfidenceThreshold,
+        medium: settings.tvReviewMediumConfidenceThreshold
+      },
       matchingThresholds: {
         minimumConfidence: tvEpisodeMatchingPolicy.minimumConfidence,
         minimumMargin: tvEpisodeMatchingPolicy.minimumMargin
@@ -2925,6 +3316,33 @@ app.put<{ Body: unknown }>("/api/v1/settings", async (request, reply) => {
       return reply.code(400).send({ error: "TV staging retention must be Never Delete or an integer from 1 to 3650 days" });
     }
     patch.tvStagingRetentionDays = value === null ? null : Number(value);
+  }
+  if ("tvReviewHighConfidenceThreshold" in body) {
+    const value = body.tvReviewHighConfidenceThreshold;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+      return reply.code(400).send({ error: "TV review high-confidence threshold must be between 0 and 1" });
+    }
+    patch.tvReviewHighConfidenceThreshold = value;
+  }
+  if ("tvReviewMediumConfidenceThreshold" in body) {
+    const value = body.tvReviewMediumConfidenceThreshold;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+      return reply.code(400).send({ error: "TV review medium-confidence threshold must be between 0 and 1" });
+    }
+    patch.tvReviewMediumConfidenceThreshold = value;
+  }
+  if (patch.tvReviewHighConfidenceThreshold !== undefined || patch.tvReviewMediumConfidenceThreshold !== undefined) {
+    const high = patch.tvReviewHighConfidenceThreshold ?? currentSettings.tvReviewHighConfidenceThreshold;
+    const medium = patch.tvReviewMediumConfidenceThreshold ?? currentSettings.tvReviewMediumConfidenceThreshold;
+    if (medium >= high) {
+      return reply.code(400).send({ error: "TV review medium-confidence threshold must be lower than the high-confidence threshold" });
+    }
+  }
+  if ("tvReviewShowLowConfidenceAlternatives" in body) {
+    if (typeof body.tvReviewShowLowConfidenceAlternatives !== "boolean") {
+      return reply.code(400).send({ error: "tvReviewShowLowConfidenceAlternatives must be a boolean" });
+    }
+    patch.tvReviewShowLowConfidenceAlternatives = body.tvReviewShowLowConfidenceAlternatives;
   }
   if ("storageWarningThresholdGb" in body) {
     const value = body.storageWarningThresholdGb;

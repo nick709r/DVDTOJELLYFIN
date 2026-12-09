@@ -2,6 +2,14 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.6.0
+
+- Added Review Centre 3.0, with confidence-routed high/medium/low identification, an artwork-led series hero, evidence summaries and a focused TV episode workspace.
+- Added prefilled episode assignments, click and drag/drop matching, bulk suggestions, searchable episode cards, inline preview playback and lazily generated track thumbnails.
+- Added configurable Review Centre entry thresholds without changing AutoDisc's underlying confidence calculations or matching policy.
+- Added **This is a TV Disc** reclassification for preserved movie reviews, preserving the staged title and opening the same TV identification and assignment workflow.
+- Kept legacy review, recovery, conflict, deletion, and publication validation paths available.
+
 ### Version 2.5.2
 
 - Fixed TV episode conflict detection by excluding transaction outputs from scans and not showing conflicts for processing or completed tasks.

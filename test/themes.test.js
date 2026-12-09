@@ -35,7 +35,11 @@ test("themes retain v1.37.0 hooks except for the merged identification navigatio
     assert.deepEqual(missing, [], `${kind} values removed since v1.37.0`);
   }
   const extraIds = [...attrs(html, "id")].filter((id) => !baseline.id.includes(id));
-  assert.deepEqual(extraIds, ["theme-select"], "the theme picker is the only new element");
+  assert.deepEqual(
+    extraIds,
+    ["theme-select", "review-centre-v3", "review-centre-legacy"],
+    "new IDs are limited to Review Centre 3.0 containers and the theme picker"
+  );
 });
 
 test("TV analysis is available inside the Review Center instead of a separate page", async () => {

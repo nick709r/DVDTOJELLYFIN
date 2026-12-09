@@ -107,6 +107,9 @@ export interface AppSettings {
   adminPasswordHash: string;
   tvDetectionEnabled: boolean;
   tvStagingRetentionDays: number | null;
+  tvReviewHighConfidenceThreshold: number;
+  tvReviewMediumConfidenceThreshold: number;
+  tvReviewShowLowConfidenceAlternatives: boolean;
   storageWarningThresholdGb: 50 | 100 | 250 | 500 | null;
   autoWarnLargeReviewQueues: boolean;
   autoCleanTempLogsAfterDays: number | null;
