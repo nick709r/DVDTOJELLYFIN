@@ -1,6 +1,6 @@
 {
   "name": "autodisc",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "description": "A lightweight DVD and music CD ingestion appliance for Jellyfin",
   "type": "module",
@@ -29,8 +29,8 @@
     "typescript": "5.8.3"
   },
   "overrides": {
-    "glob": "14.0.3",
-    "minimatch": "11.0.3",
+    "glob": "15.0.3",
+    "minimatch": "11.0.12",
     "fast-uri": "3.1.9"
   }
 }

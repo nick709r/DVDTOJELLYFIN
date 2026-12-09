@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.6.0-4c9aff">
+  <img alt="version" src="https://img.shields.io/badge/version-2.7.0-4c9aff">
   <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A522-3c873a">
   <img alt="platform" src="https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20systemd-lightgrey">
   <img alt="media" src="https://img.shields.io/badge/media-Movies%20%C2%B7%20TV%20%C2%B7%20Music-8a63d2">
@@ -425,6 +425,10 @@ TypeScript on Fastify and SQLite for the backend; a dependency-free vanilla Java
 ## Release history
 
 Highlights. The complete per-version log is in [docs/RELEASE-HISTORY.md](./docs/RELEASE-HISTORY.md).
+
+### Version 2.7.0
+
+- Security: updated `glob` to 15.0.3 and `minimatch` to 11.0.12, resolving open Dependabot/npm audit advisories (ReDoS, pattern cache exhaustion, ignore-pattern bypass).
 
 ### Version 2.6.0
 

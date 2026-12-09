@@ -2,6 +2,10 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.7.0
+
+- Security: updated `glob` to 15.0.3 and `minimatch` to 11.0.12, resolving open Dependabot/npm audit advisories (ReDoS, pattern cache exhaustion, ignore-pattern bypass).
+
 ### Version 2.6.0
 
 - Added Review Centre 3.0, with confidence-routed high/medium/low identification, an artwork-led series hero, evidence summaries and a focused TV episode workspace.
