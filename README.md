@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.8.1-4c9aff">
+  <img alt="version" src="https://img.shields.io/badge/version-2.8.2-4c9aff">
   <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A522-3c873a">
   <img alt="platform" src="https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20systemd-lightgrey">
   <img alt="media" src="https://img.shields.io/badge/media-Movies%20%C2%B7%20TV%20%C2%B7%20Music-8a63d2">
@@ -426,7 +426,7 @@ TypeScript on Fastify and SQLite for the backend; a dependency-free vanilla Java
 
 Highlights. The complete per-version log is in [docs/RELEASE-HISTORY.md](./docs/RELEASE-HISTORY.md).
 
-### Version 2.8.1
+### Version 2.8.2
 
 - Polished the AutoDisc 4.0 design system across Dashboard, Review Centre, History, Storage, Diagnostics, Metadata and Settings.
 - Standardized responsive spacing, card sizing, action alignment, status badges, title clamping, path truncation and expandable error presentation.

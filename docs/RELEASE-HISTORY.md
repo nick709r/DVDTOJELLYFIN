@@ -2,7 +2,7 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
-### Version 2.8.1
+### Version 2.8.2
 
 - Polished the AutoDisc 4.0 design system across Dashboard, Review Centre, History, Storage, Diagnostics, Metadata and Settings.
 - Standardized responsive spacing, card sizing, action alignment, status badges, title clamping, path truncation and expandable error presentation.
