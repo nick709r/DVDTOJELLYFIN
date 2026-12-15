@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   ConfidenceBadge,
+  ErrorNotice,
   JobCard,
+  PathDisplay,
   ProviderCard,
   TimelineCard,
   confidenceBand
@@ -55,6 +57,32 @@ test("shared visual components render artwork, providers, jobs and timelines", (
   assert.match(timeline, /Disc inserted/);
 });
 
+test("UI polish checklist covers long titles, paths, and errors", () => {
+  const longPath = "/media/autodisc/work/review/The Karate Kid/Season 01/Disc 02/Some Very Long Episode Name.mp4";
+  const path = PathDisplay(longPath, "Output path");
+  assert.match(path, /class="ds-path"/);
+  assert.match(path, /title="\/media\/autodisc\/work/);
+  assert.match(path, /…/);
+
+  const error = ErrorNotice("eject failed: udisks2 returned a provider-specific system error", {
+    label: "Eject failed"
+  });
+  assert.match(error, /<details class="ds-error-notice/);
+  assert.match(error, /Eject failed/);
+  assert.match(error, /provider-specific system error/);
+
+  const job = JobCard({
+    id: "job-2",
+    title: "The Karate Kid (Special Edition) — A Very Long Disc Title",
+    mediaType: "movie",
+    status: "failed",
+    outputPath: longPath,
+    startedAt: "2026-12-15T10:00:00.000Z"
+  });
+  assert.match(job, /class="ds-title" title=/);
+  assert.match(job, /class="ds-path"/);
+});
+
 test("all primary screens consume the canonical design system", async () => {
   const [html, app, review, css] = await Promise.all([
     read("../web/index.html"),
@@ -79,6 +107,13 @@ test("all primary screens consume the canonical design system", async () => {
   assert.match(css, /ds-confidence-high/);
   assert.match(css, /ds-confidence-medium/);
   assert.match(css, /ds-confidence-low/);
+  for (const marker of [
+    "AutoDisc 4.1 shared quality-control refinements",
+    ".ds-path",
+    ".ds-error-notice",
+    ".ds-title",
+    "@media (max-width: 430px)"
+  ]) assert.ok(css.includes(marker), `${marker} is covered by the UI polish checklist`);
 });
 
 test("required reusable design system component names remain exported", async () => {
@@ -88,7 +123,7 @@ test("required reusable design system component names remain exported", async ()
     "EvidenceBadge", "StatusCard", "ProviderCard", "ProgressCard", "ReviewCard",
     "JobCard", "TimelineCard", "MetricsCard", "ArtworkPanel", "ThumbnailStrip",
     "PreviewPlayer", "DragDropZone", "QuickActionButton", "SectionContainer",
-    "EmptyStateView", "LoadingStateView"
+    "EmptyStateView", "LoadingStateView", "PathDisplay", "ErrorNotice"
   ]) {
     assert.match(system, new RegExp(`export function ${component}\\b`), component);
   }

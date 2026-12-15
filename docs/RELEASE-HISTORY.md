@@ -2,6 +2,12 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.8.1
+
+- Polished the AutoDisc 4.0 design system across Dashboard, Review Centre, History, Storage, Diagnostics, Metadata and Settings.
+- Standardized responsive spacing, card sizing, action alignment, status badges, title clamping, path truncation and expandable error presentation.
+- Added UI regression coverage for long titles, filesystem paths and errors, with verified desktop, tablet and mobile overflow behavior.
+
 ### Version 2.8.0
 
 - Added reusable design-system primitives and a canonical visual token layer derived from Review Centre 3.0.

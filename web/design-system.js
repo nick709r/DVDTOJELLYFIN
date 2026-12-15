@@ -27,6 +27,25 @@ export function EvidenceBadge(message, tone = "positive") {
   return `<span class="ds-evidence ds-evidence-${escapeHtml(tone)}"><b aria-hidden="true">${icon}</b>${escapeHtml(message)}</span>`;
 }
 
+export function PathDisplay(path, label = "") {
+  const value = String(path ?? "");
+  if (!value) return "";
+  const tailLength = 38;
+  const compact = value.length > 72
+    ? `${value.slice(0, 24).replace(/[\\/]+$/, "")}…${value.slice(-tailLength).replace(/^[\\/]+/, "/")}`
+    : value;
+  return `<span class="ds-path"${label ? ` aria-label="${escapeHtml(label)}: ${escapeHtml(value)}"` : ""} title="${escapeHtml(value)}">${escapeHtml(compact)}</span>`;
+}
+
+export function ErrorNotice(message, { label = "Error details", severity = "error" } = {}) {
+  const value = String(message ?? "").trim();
+  if (!value) return "";
+  return `<details class="ds-error-notice ds-error-${escapeHtml(severity)}">
+    <summary><span aria-hidden="true">${severity === "warning" ? "!" : "×"}</span><span>${escapeHtml(label)}</span><span class="ds-error-toggle" aria-hidden="true">›</span></summary>
+    <p>${escapeHtml(value)}</p>
+  </details>`;
+}
+
 export function MediaPoster({ src = "", title = "Media", kind = "Media", loading = "lazy", className = "" } = {}) {
   const safeTitle = escapeHtml(title);
   return src
@@ -78,8 +97,8 @@ export function JobCard(job, { allowDelete = false } = {}) {
     job.mediaType === "tv_series" ? "TV" : "Movie";
   return `<article class="ds-job-card">
     ${MediaPoster({ src: artwork.poster || artwork.cover || "", title, kind: type })}
-    <div class="ds-job-copy"><div class="ds-card-heading"><div><span class="eyebrow">${escapeHtml(type)}</span><h3>${escapeHtml(title)}</h3></div><span class="result ${escapeHtml(job.status)}">${escapeHtml(job.status)}</span></div>
-      <p class="muted">${escapeHtml(job.discLabel || job.outputPath || "No additional description")}</p>
+    <div class="ds-job-copy"><div class="ds-card-heading"><div><span class="eyebrow">${escapeHtml(type)}</span><h3 class="ds-title" title="${escapeHtml(title)}">${escapeHtml(title)}</h3></div><span class="badge ${escapeHtml(job.status)}">${escapeHtml(job.status)}</span></div>
+      <p class="muted">${job.outputPath ? PathDisplay(job.outputPath, "Output path") : escapeHtml(job.discLabel || "No additional description")}</p>
       ${isActive ? `<div class="ds-progress"><i style="width:${Math.max(0, Math.min(100, Number(job.progress) || 0))}%"></i></div>` : ""}
       <div class="ds-job-meta"><span>${escapeHtml(new Date(job.startedAt).toLocaleString())}</span><span>${escapeHtml(job.encoder || "AutoDisc")}</span></div>
       ${allowDelete && !isActive ? `<div class="ds-actions"><button class="button danger remove-job" data-job-id="${escapeHtml(job.id)}">Remove</button><button class="button secondary forget-disc" data-job-id="${escapeHtml(job.id)}">Forget Disc</button></div>` : ""}
@@ -101,7 +120,7 @@ export function TimelineCard(items) {
 }
 
 export function ReviewCard({ title, subtitle = "", poster = "", confidence = null, evidence = [], status = "Needs review", action = "" } = {}) {
-  return `<article class="ds-review-card">${MediaPoster({ src: poster, title, kind: "TV" })}<div><span class="badge">${escapeHtml(status)}</span><h3>${escapeHtml(title)}</h3><p class="muted">${escapeHtml(subtitle)}</p><div class="ds-badge-row">${confidence === null ? "" : ConfidenceBadge(confidence)}${evidence.map((item) => EvidenceBadge(item)).join("")}</div>${action ? `<div class="ds-actions">${action}</div>` : ""}</div></article>`;
+  return `<article class="ds-review-card">${MediaPoster({ src: poster, title, kind: "TV" })}<div><span class="badge">${escapeHtml(status)}</span><h3 class="ds-title" title="${escapeHtml(title)}">${escapeHtml(title)}</h3><p class="muted">${escapeHtml(subtitle)}</p><div class="ds-badge-row">${confidence === null ? "" : ConfidenceBadge(confidence)}${evidence.map((item) => EvidenceBadge(item)).join("")}</div>${action ? `<div class="ds-actions ds-card-actions">${action}</div>` : ""}</div></article>`;
 }
 
 export function MediaCard(options) {

@@ -296,7 +296,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
           : '<div class="review3-poster review3-poster-fallback">TV</div>'}
         <div class="review3-series">
           <p class="review3-eyebrow">${band === "high" ? "AUTODISC IS CONFIDENT" : band === "medium" ? "AUTODISC SUGGESTS" : "MANUAL IDENTIFICATION NEEDED"}</p>
-          <h1>${escape(item.seriesName || workspace.task.sourceLabel || "Unidentified TV disc")}</h1>
+          <h1 title="${escape(item.seriesName || workspace.task.sourceLabel || "Unidentified TV disc")}">${escape(item.seriesName || workspace.task.sourceLabel || "Unidentified TV disc")}</h1>
           <p class="review3-season">${item.year ? `${escape(item.year)} · ` : ""}${item.seasonNumber === null ? "Season unknown" : `Season ${item.seasonNumber}`}${item.discNumber === null ? "" : ` · Disc ${item.discNumber}`}</p>
           ${item.overview ? `<p class="review3-overview">${escape(item.overview)}</p>` : ""}
           <div class="review3-evidence-chips">
@@ -369,7 +369,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
         <img class="review3-track-frame" src="${escape(track.thumbnailUrl)}" alt="Frame from ${escape(track.title)}" loading="lazy"
           onerror="this.classList.add('failed')">
         <div class="review3-track-info">
-          <div><span>TRACK ${escape(track.trackId)}</span><b>${escape(track.title)}</b></div>
+          <div><span>TRACK ${escape(track.trackId)}</span><b title="${escape(track.title)}">${escape(track.title)}</b></div>
           <p>${duration(track.durationSeconds)} · ${escape(track.resolution || "Resolution unavailable")}</p>
           <button class="text-button" data-review3-action="preview" data-track-id="${escape(track.trackId)}">${activePreview ? "Close preview" : "Preview track"}</button>
         </div>
@@ -402,7 +402,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     return `<article class="review3-episode ${assigned ? "assigned" : ""}" draggable="true"
         data-episode-number="${episode.episodeNumber}" data-season-number="${episode.seasonNumber}">
       <div class="review3-episode-number"><span>S${String(episode.seasonNumber).padStart(2, "0")}</span><b>E${String(episode.episodeNumber).padStart(2, "0")}</b></div>
-      <div class="review3-episode-copy"><h3>${escape(episode.title || `Episode ${episode.episodeNumber}`)}</h3>
+      <div class="review3-episode-copy"><h3 title="${escape(episode.title || `Episode ${episode.episodeNumber}`)}">${escape(episode.title || `Episode ${episode.episodeNumber}`)}</h3>
         <p>${episode.runtimeSeconds ? duration(episode.runtimeSeconds) : "Episode metadata"}</p>
         ${assigned ? `<span class="review3-assigned-label">✓ Assigned to Track ${escape(assigned)}</span>` : ""}
       </div>

@@ -2,9 +2,11 @@ import { createReviewCentre3 } from "./review-centre.js";
 import {
   ConfidenceBadge,
   EmptyStateView,
+  ErrorNotice,
   EvidenceBadge,
   JobCard,
   MetricsCard,
+  PathDisplay,
   ProviderCard,
   ReviewCard,
   StatusCard,
@@ -46,7 +48,9 @@ function renderDashboardHero(data) {
     hero.className = "ad-dashboard-hero";
     page.insertBefore(hero, page.firstElementChild);
   }
-  const successRate = data.stats.total ? Math.round(data.stats.successful / data.stats.total * 100) : 100;
+  const successful = Number(data.stats.successful ?? 0);
+  const total = Number(data.stats.total ?? 0);
+  const successRate = total ? Math.round(successful / total * 100) : 100;
   const pending = data.recent.filter((job) =>
     ["review", "failed", "interrupted"].includes(job.status)).length;
   const libraryCount = data.mediaStats.reduce((total, item) => total + item.successful, 0);
@@ -59,7 +63,7 @@ function renderDashboardHero(data) {
       <p>${escapeHtml(data.active ? `Processing ${data.active.status.replaceAll("_", " ")}` : "Insert a disc and AutoDisc will explain every decision as it happens.")}</p>
       <div class="ad-overview-grid">
         ${StatusCard({ label: "Drive status", value: data.active ? "Working" : "Ready", detail: data.active?.discLabel || "Waiting for media", status: data.active ? "info" : "healthy", icon: "◉" })}
-        ${StatusCard({ label: "Success rate", value: `${successRate}%`, detail: `${data.stats.successful} completed jobs`, status: successRate >= 90 ? "healthy" : "warning", icon: "✓" })}
+        ${StatusCard({ label: "Success rate", value: `${successRate}%`, detail: `${successful} completed job${successful === 1 ? "" : "s"}`, status: successRate >= 90 ? "healthy" : "warning", icon: "✓" })}
         ${StatusCard({ label: "Needs attention", value: pending, detail: "Reviews and recoverable issues", status: pending ? "warning" : "healthy", icon: "!" })}
         ${StatusCard({ label: "Library growth", value: libraryCount, detail: "Successfully ingested items", status: "info", icon: "+" })}
         ${StatusCard({ label: "Available storage", value: formatBytes(capacity), detail: `${storageFree.length} configured libraries`, status: capacity > 100 * 1024 ** 3 ? "healthy" : "warning", icon: "▰" })}
@@ -123,7 +127,13 @@ function renderJob(job, fallbackStatus = "idle") {
       ? `Manual override active: ${job.classification.finalMediaType}.`
       : "No manual override."}`
     : "";
-  $("#job-detail").textContent = [jobDetail, classificationDetail].filter(Boolean).join(" · ");
+  const detail = $("#job-detail");
+  detail.innerHTML = job?.error
+    ? ErrorNotice([job.error, classificationDetail].filter(Boolean).join(" · "), { label: "Processing error" })
+    : job?.outputPath
+      ? `${PathDisplay(job.outputPath, "Output path")}${classificationDetail ? ` <span class="muted">${escapeHtml(classificationDetail)}</span>` : ""}`
+      : escapeHtml([jobDetail, classificationDetail].filter(Boolean).join(" · "));
+  detail.classList.toggle("has-error", Boolean(job?.error));
   const progress = Number(job?.progress || 0);
   $("#progress-bar").style.width = `${Math.max(0, Math.min(100, progress))}%`;
   $("#progress-label").textContent = status === "idle" ? "Waiting" : `${Math.round(progress)}%`;
@@ -204,7 +214,7 @@ function renderJobList(target, jobs, allowDelete = false) {
         </form>
       </details>`
       : "";
-    return `<div class="ds-history-item">${JobCard(job, { allowDelete: allowDelete && !isActive })}<div class="ds-history-details"><span>${escapeHtml(type)} · ${escapeHtml(when)}</span><span>${escapeHtml(size)} · ${escapeHtml(duration)}</span>${job.error ? `<p class="error-text">${escapeHtml(job.error)}</p>` : ""}${classificationControl}</div></div>`;
+    return `<div class="ds-history-item">${JobCard(job, { allowDelete: allowDelete && !isActive })}<div class="ds-history-details"><span>${escapeHtml(type)} · ${escapeHtml(when)}</span><span>${escapeHtml(size)} · ${escapeHtml(duration)}</span>${job.error ? ErrorNotice(job.error, { label: "Processing failed" }) : ""}${classificationControl}</div></div>`;
   }).join("");
 }
 
@@ -322,9 +332,12 @@ function diagnosticClassification(value) {
 }
 
 function diagnosticPairs(entries) {
-  return `<dl class="diagnostic-pairs">${entries.map(([label, value]) =>
-    `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(diagnosticValue(value))}</dd></div>`
-  ).join("")}</dl>`;
+  return `<dl class="diagnostic-pairs">${entries.map(([label, value]) => {
+    const display = diagnosticValue(value);
+    const pathLike = /(?:path|directory|fingerprint|file|output|work|review|cache)/i.test(label) ||
+      /(?:[\\/].*[\\/])/.test(display);
+    return `<div><dt>${escapeHtml(label)}</dt><dd class="${pathLike ? "ds-path-value" : ""}"${pathLike ? ` title="${escapeHtml(display)}"` : ""}>${escapeHtml(display)}</dd></div>`;
+  }).join("")}</dl>`;
 }
 
 const DISK_TYPE_LABELS = { dvd: "DVD", bluray: "Blu-ray", audio_cd: "CD Audio", cdrom: "CD-ROM", mixed_mode: "Mixed Mode", unknown: "Unknown" };
@@ -644,13 +657,17 @@ function renderCapabilities(report) {
     `${report.osName} · Checked ${new Date(report.checkedAt).toLocaleString()}`;
   $("#capability-report").innerHTML = report.checks.map((check) => {
     const passed = check.status === "available";
-    return StatusCard({
-      label: passed ? "Available" : "Attention",
-      value: check.title,
-      detail: `${check.details}${check.remediation?.length ? ` · ${check.remediation.join(" ")}` : ""}`,
-      status: passed ? "healthy" : "warning",
-      icon: passed ? "✓" : "!"
-    });
+    const details = [check.details, ...(check.remediation || [])].filter(Boolean).join("\n\n");
+    return `<div class="capability-card">
+      ${StatusCard({
+        label: passed ? "Available" : "Attention",
+        value: check.title,
+        detail: passed ? check.details : "AutoDisc needs attention for this system capability.",
+        status: passed ? "healthy" : "warning",
+        icon: passed ? "✓" : "!"
+      })}
+      ${passed ? "" : ErrorNotice(details, { label: "Capability diagnostics", severity: "warning" })}
+    </div>`;
   }).join("");
 }
 
@@ -781,8 +798,8 @@ async function loadStorageManager() {
     .slice(0, 10);
   $("#storage-largest-list").innerHTML = largest.length
     ? largest.map((item) => `<div class="storage-consumer">
-      <div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.category.replaceAll("-", " "))}${item.jobId ? ` · Job ${escapeHtml(item.jobId)}` : ""}</p></div>
-      <span>${escapeHtml(item.path || "Database cache")}</span>
+      <div><h3 class="ds-title" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h3><p>${escapeHtml(item.category.replaceAll("-", " "))}${item.jobId ? ` · Job ${escapeHtml(item.jobId)}` : ""}</p></div>
+      <span>${PathDisplay(item.path || "Database cache", "Storage path")}</span>
       <b>${escapeHtml(formatBytes(item.bytes))}</b>
     </div>`).join("")
     : '<div class="empty-state">No storage consumers were found.</div>';
@@ -959,7 +976,7 @@ function renderLibraryHealth(target, libraries, allowCreate) {
   target.innerHTML = libraries.map((library) => {
     const ready = library.exists && library.writable;
     const label = !library.exists ? "Missing" : library.writable ? "Ready" : "Not writable";
-    return `<div class="library-health ${ready ? "ready" : "warning"}"><span>${ready ? "✓" : "⚠"} ${escapeHtml(names[library.type])} Library ${label}</span><span>${escapeHtml(library.path)} · Free space: ${formatBytes(library.freeBytes)}</span>${library.error ? `<small>${escapeHtml(library.error)}</small>` : ""}${allowCreate ? `<button class="button secondary create-library" data-library="${escapeHtml(library.type)}" type="button">${library.exists ? "Verify / repair folder" : "Create Folder"}</button>` : ""}</div>`;
+    return `<div class="library-health ${ready ? "ready" : "warning"}"><span>${ready ? "✓" : "⚠"} ${escapeHtml(names[library.type])} Library ${label}</span><span>${PathDisplay(library.path, "Library path")} · Free space: ${formatBytes(library.freeBytes)}</span>${library.error ? `<small>${escapeHtml(library.error)}</small>` : ""}${allowCreate ? `<button class="button secondary create-library" data-library="${escapeHtml(library.type)}" type="button">${library.exists ? "Verify / repair folder" : "Create Folder"}</button>` : ""}</div>`;
   }).join("");
 }
 
@@ -3349,7 +3366,7 @@ function showPage(page, activeNavButton = null) {
   document.querySelectorAll(".nav-group").forEach((group) => {
     const active = Boolean(currentNavButton?.closest(".nav-group") === group);
     group.classList.toggle("active", active);
-    if (active) group.open = true;
+    group.open = active;
   });
   const pageTitles = {
     dashboard: "Dashboard",
@@ -4398,6 +4415,7 @@ $("#login-form").addEventListener("submit", async (event) => {
     });
     form.elements.namedItem("password").value = "";
     loginDialog.close();
+    notify("");
     $("#login-error").textContent = "";
     if (login.passwordChangeRequired) {
       passwordChangeDialog.showModal();
@@ -4423,6 +4441,7 @@ $("#password-change-form").addEventListener("submit", async (event) => {
     form.reset();
     $("#password-change-error").textContent = "";
     passwordChangeDialog.close();
+    notify("");
     await loadSettings();
     await refreshDashboard();
     updateStreams();
@@ -4449,8 +4468,13 @@ async function initialize() {
     }
     const status = await api("/api/v1/status");
     if (notices.length) {
-      $("#warning").textContent = notices.join(" ");
-      $("#warning").classList.remove("hidden");
+      const warning = $("#warning");
+      warning.innerHTML = ErrorNotice(notices.join("\n\n"), {
+        label: "System dependencies need attention",
+        severity: "warning"
+      });
+      warning.classList.add("system-warning");
+      warning.classList.remove("hidden");
     }
     await refreshDashboard();
     updateStreams();
