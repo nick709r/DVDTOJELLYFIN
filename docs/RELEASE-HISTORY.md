@@ -2,6 +2,13 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.8.0
+
+- Added reusable design-system primitives and a canonical visual token layer derived from Review Centre 3.0.
+- Redesigned the system dashboard, recent media, review cards, active jobs, metadata providers, storage categories, history, diagnostics timeline and Settings organization.
+- Standardized confidence bands, evidence badges, media artwork, loading and empty states, hover/focus behavior, responsive layouts and reduced-motion behavior.
+- Exposed existing recovery artwork in dashboard/history job data and added UI regression coverage without database migrations or workflow changes.
+
 ### Version 2.7.1
 
 - Fixed classification of TV discs whose labels include `Season`, `Series`, `Sxx`, `Dxx`, or numbered disc markers.

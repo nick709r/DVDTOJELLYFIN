@@ -1,3 +1,5 @@
+import { ConfidenceBadge, EvidenceBadge, LoadingStateView } from "./design-system.js";
+
 function confidencePercent(value) {
   return Number.isFinite(value) ? `${Math.round(value * 100)}%` : "Unknown";
 }
@@ -105,7 +107,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     state.saving = true;
     root.classList.remove("hidden");
     legacy.classList.add("hidden");
-    root.innerHTML = '<div class="review3-loading"><span class="pulse"></span><p>Opening AutoDisc’s recommendations…</p></div>';
+    root.innerHTML = LoadingStateView("Opening AutoDisc’s recommendations…");
     try {
       const workspace = await api(`/api/v1/tv/matching/${encodeURIComponent(taskId)}/workspace`);
       if (state.taskId !== taskId) return;
@@ -299,15 +301,14 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
           ${item.overview ? `<p class="review3-overview">${escape(item.overview)}</p>` : ""}
           <div class="review3-evidence-chips">
             ${(workspace.evidence.summary || []).map((message) =>
-              `<span title="${escape(message)}">✓ ${escape(message.replace(/\.$/, ""))}</span>`).join("")}
+              EvidenceBadge(message.replace(/\.$/, ""))).join("")}
           </div>
           <div class="review3-hero-actions">${action}${alternativeButton}
             <button class="text-button light" data-review3-action="show-evidence">Why AutoDisc chose this</button>
           </div>
         </div>
         <div class="review3-confidence confidence-${band}">
-          <strong>${confidence}</strong>
-          <span>${band} confidence</span>
+          ${ConfidenceBadge(item.confidence, `${band} confidence`)}
           <small>Evidence ranking, not a probability</small>
         </div>
       </div>
@@ -349,7 +350,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
             : '<span class="review3-candidate-placeholder">TV</span>'}
           <span><b>${escape(candidate.title)}</b><small>${candidate.year || "Year unknown"} · ${escape(candidate.providerName || candidate.provider || "Metadata")}</small>
             <em>${escape(candidate.overview || "Choose this series as the working identification.")}</em></span>
-          <strong>${confidencePercent(candidate.confidence)}</strong>
+          ${ConfidenceBadge(candidate.confidence)}
         </button>`).join("")
         : state.searchBusy
           ? '<div class="review3-empty">Searching configured metadata providers…</div>'
@@ -373,7 +374,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
           <button class="text-button" data-review3-action="preview" data-track-id="${escape(track.trackId)}">${activePreview ? "Close preview" : "Preview track"}</button>
         </div>
         <span class="review3-track-confidence ${episodes.length ? "matched" : ""}">
-          ${episodes.length ? confidencePercent(candidate?.confidence) : "Unmatched"}
+          ${episodes.length ? ConfidenceBadge(candidate?.confidence) : "Unmatched"}
         </span>
       </div>
       ${activePreview ? `<div class="review3-inline-preview">

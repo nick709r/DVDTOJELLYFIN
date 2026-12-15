@@ -163,6 +163,8 @@ export interface Job {
   conversionSeconds: number | null;
   progress: number;
   error: string | null;
+  artwork?: Readonly<Record<string, string>>;
+  importedMetadata?: Readonly<Record<string, unknown>> | null;
 }
 
 export interface DiscTitle {

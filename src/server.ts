@@ -360,6 +360,10 @@ function jobWithClassification(job: Job): Job {
   const recovery = job.discFingerprint ? repositories.discRecovery.get(job.discFingerprint) : undefined;
   return {
     ...job,
+    ...(recovery?.artworkReferences.length ? {
+      artwork: Object.fromEntries(recovery.artworkReferences.map((artwork) => [artwork.kind, artwork.url]))
+    } : {}),
+    ...(recovery?.importedMetadata ? { importedMetadata: recovery.importedMetadata } : {}),
     classification: recovery ? {
       detectedMediaType: recovery.detectedMediaType,
       finalMediaType: recovery.finalMediaType,
