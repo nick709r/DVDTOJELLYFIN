@@ -2,6 +2,13 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.7.1
+
+- Fixed classification of TV discs whose labels include `Season`, `Series`, `Sxx`, `Dxx`, or numbered disc markers.
+- Added TV confidence boosts and Movie confidence penalties for label evidence, including filesystem volume names.
+- Added explicit classification diagnostics for season, disc and TV-label patterns.
+- Added **Switch To TV Workflow** recovery when movie metadata lookup fails on a disc with TV label evidence, preserving the existing staged review data and evidence history.
+
 ### Version 2.7.0
 
 - Security: updated `glob` to 15.0.3 and `minimatch` to 11.0.12, resolving open Dependabot/npm audit advisories (ReDoS, pattern cache exhaustion, ignore-pattern bypass).

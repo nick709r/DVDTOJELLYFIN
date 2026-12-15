@@ -2446,6 +2446,7 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
     ? item.metadata.movieCandidates.filter((candidate) =>
       candidate && typeof candidate.title === "string" && candidate.title.trim())
     : [];
+  const tvRecoverySuggested = item.metadata?.movieIdentificationEvidence?.tvRecoverySuggested === true;
   const awaitingConfirmation = item.status === "pending" && needsMovieConfirmation && !movieTitleConfirmed;
   const reviewCandidates = movieCandidates.map((candidate) => ({
     mediaType: "movie",
@@ -2459,7 +2460,7 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
   }));
   if (awaitingConfirmation) reviewJobUi.set(item.id, { candidates: reviewCandidates, selected: null });
   const actions = item.status === "pending"
-    ? `${item.discType !== "audio_cd" ? `<button class="button secondary review-job-action" data-action="reclassify-tv" data-id="${escapeHtml(item.id)}">This is a TV Disc</button>` : ""}
+    ? `${item.discType !== "audio_cd" ? `<button class="button secondary review-job-action" data-action="reclassify-tv" data-id="${escapeHtml(item.id)}">${tvRecoverySuggested ? "Switch To TV Workflow" : "This is a TV Disc"}</button>` : ""}
       ${awaitingConfirmation
       ? `<button class="button primary review-job-action" data-action="confirm-continue" data-id="${escapeHtml(item.id)}">${REVIEW_LABELS.confirmContinue}</button>`
       : `<button class="button secondary review-job-action" data-action="open" data-id="${escapeHtml(item.id)}">Edit Title</button>
@@ -2484,6 +2485,11 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
       <p>✓ Disc volume name: ${escapeHtml(item.metadata.filesystemVolumeName || "Unavailable")}</p>
       ${movieCandidates.length ? `<p>✓ Metadata candidate: ${escapeHtml(movieCandidates[0].title)}</p>` : "<p>✗ No metadata candidates found</p>"}
       <p>✗ Confidence below threshold (${escapeHtml(Number(item.metadata.movieIdentificationEvidence?.confidence ?? 0).toFixed(2))} &lt; ${escapeHtml(Number(item.metadata.movieIdentificationEvidence?.minimumConfidence ?? 0).toFixed(2))})</p>
+      ${(item.metadata.movieIdentificationEvidence?.tvLabelEvidence?.seasonOrSeriesMatches || []).map((match) =>
+        `<p>✓ Disc label contains ${escapeHtml(match.text)}</p>`).join("")}
+      ${(item.metadata.movieIdentificationEvidence?.tvLabelEvidence?.discMatches || []).map((match) =>
+        `<p>✓ Disc label contains ${escapeHtml(match.text)}</p>`).join("")}
+      ${tvRecoverySuggested ? "<p>✓ TV label pattern detected. TV workflow recovery is available.</p>" : ""}
       <p>Action: ${movieTitleConfirmed ? "Title confirmed by user" : "Manual confirmation required"}</p>
       <p class="list-sub">Naming source: ${escapeHtml(item.metadata.namingSource || "Fallback")}</p>
     </section>` : ""}

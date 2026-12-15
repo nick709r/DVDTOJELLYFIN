@@ -165,7 +165,20 @@ test("Review Centre workspace exposes intelligence without changing engine polic
       resumeStage: "metadata",
       metadata: {
         title: "Family Guy",
-        movieIdentificationRequiresConfirmation: true
+        movieIdentificationRequiresConfirmation: true,
+        sourceLabel: "Family Guy Season 3 Disc 2",
+        discAnalysis: {
+          sourceManifest: { mediaKind: "dvd", items: [{ id: "1", kind: "title", durationSeconds: 1320 }] },
+          runtimeAnalysis: { durationSeconds: 1320 }
+        },
+        movieIdentificationEvidence: {
+          tvRecoverySuggested: true,
+          tvLabelEvidence: {
+            seasonOrSeriesMatches: [{ text: "Season 3", source: "disc label" }],
+            discMatches: [{ text: "Disc 2", source: "disc label" }],
+            detected: true
+          }
+        }
       }
     });
     repositories.reviewJobs.update(reviewJobId, { status: "pending" });
@@ -178,6 +191,9 @@ test("Review Centre workspace exposes intelligence without changing engine polic
     assert.equal(reclassified.json().task.jobId, movieJobId);
     assert.equal(reclassified.json().task.status, "awaiting-identification");
     assert.equal(reclassified.json().task.files["1"], path.join("media", "input.mkv"));
+    assert.equal(reclassified.json().task.diagnostics.preservedReview.metadata.discAnalysis.runtimeAnalysis.durationSeconds, 1320);
+    assert.equal(reclassified.json().task.diagnostics.preservedReview.metadata.movieIdentificationEvidence.tvRecoverySuggested, true);
+    assert.equal(reclassified.json().task.diagnostics.preservedReview.preservedDirectories.media, path.join(reviewStorage, "media"));
     assert.equal(repositories.reviewJobs.get(reviewJobId).status, "dismissed");
     assert.equal(repositories.discRecovery.get("movie-fingerprint").finalMediaType, "tv_series");
   } finally {

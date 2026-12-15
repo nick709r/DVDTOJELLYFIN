@@ -1008,6 +1008,23 @@ app.post<{ Params: { id: string } }>("/api/v1/review-jobs/:id/reclassify-tv", as
       diagnostics: {
         status: "reclassified-from-movie",
         reclassifiedFrom: "review-job",
+        preservedReview: {
+          reviewJobId: reviewJob.id,
+          originalJobId: reviewJob.originalJobId,
+          storagePath: reviewJob.storagePath,
+          metadata: reviewJob.metadata,
+          failureReason: reviewJob.failureReason,
+          failureStage: reviewJob.failureStage,
+          evidenceHistory: {
+            classification: reviewJob.metadata.discAnalysis ?? null,
+            movieIdentification: reviewJob.metadata.movieIdentificationEvidence ?? null
+          },
+          preservedDirectories: {
+            media: resolve(reviewJob.storagePath, "media"),
+            metadata: resolve(reviewJob.storagePath, "metadata"),
+            artwork: resolve(reviewJob.storagePath, "artwork")
+          }
+        },
         steps: [{
           name: "Media type correction",
           status: "matched",

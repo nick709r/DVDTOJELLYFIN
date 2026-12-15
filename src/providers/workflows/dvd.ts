@@ -32,7 +32,13 @@ import type { TvSavedIdentification } from "../../domain/tv-identification.js";
 import { tvMatchingReviewStatus, type TvMatchingAssignment, type TvMatchingContinuationSource, type TvMatchingTask } from "../../domain/tv-matching.js";
 import { outputPath } from "../../output-destinations.js";
 import { pathsOverlap, tvStagingConflictMessage, tvStagingConflicts, tvStagingDirectory } from "../../storage-paths.js";
-import { discNameKey, normalizeDiscName, parseDiscStructureHints, searchVariants } from "../../application/tv-name-normalization.js";
+import {
+  detectTvLabelPatterns,
+  discNameKey,
+  normalizeDiscName,
+  parseDiscStructureHints,
+  searchVariants
+} from "../../application/tv-name-normalization.js";
 import { findTvEpisodeConflicts } from "../../application/tv-episode-conflicts.js";
 import { resolvedKeepExistingTracks } from "../../application/tv-keep-existing.js";
 import { tvEpisodeOutput } from "../../application/tv-episode-output.js";
@@ -1297,6 +1303,11 @@ async function processMappedTvEpisodes(
       confidence: tvAssessment.confidence,
       movieConfidence: tvAssessment.movieConfidence,
       tvConfidence: tvAssessment.tvConfidence,
+      tvLabelConfidenceContribution:
+        tvAssessment.classificationEvidence
+          .filter((entry) => entry.category === "tv" && entry.scoreImpact > 0 &&
+            /label contains|TV label pattern/i.test(entry.message))
+          .reduce((total, entry) => total + entry.scoreImpact, 0),
       classificationEvidence: tvAssessment.classificationEvidence,
       criteria: tvAssessment.criteria.map((criterion, index) => ({
         ...criterion,
@@ -1534,7 +1545,20 @@ async function processMappedTvEpisodes(
           originalJobId: id,
           discType: info.mediaKind,
           discLabel,
-          metadata: { title: null, selectedTitle: selectedTitle.name, providerId: info.providerId },
+          metadata: {
+            title: null,
+            selectedTitle: selectedTitle.name,
+            providerId: info.providerId,
+            durationSeconds: selectedTitle.durationSeconds,
+            discAnalysis: {
+              sourceManifest: info.manifest,
+              classification: tvAssessment.classification,
+              confidence: tvAssessment.confidence,
+              movieConfidence: tvAssessment.movieConfidence,
+              tvConfidence: tvAssessment.tvConfidence,
+              classificationEvidence: tvAssessment.classificationEvidence
+            }
+          },
           workDir: settings.workDir,
           mediaSource: input
         });
@@ -1605,6 +1629,11 @@ async function processMappedTvEpisodes(
           minimumConfidence: confidenceThreshold,
           candidates,
           action: "Manual confirmation required",
+          tvRecoverySuggested: detectTvLabelPatterns(
+            info.label,
+            filesystemVolumeName
+          ).seasonOrSeriesMatches.length > 0,
+          tvLabelEvidence: detectTvLabelPatterns(info.label, filesystemVolumeName),
           evidence: [
             {
               type: "positive",
