@@ -43,6 +43,7 @@ import { findTvEpisodeConflicts } from "../../application/tv-episode-conflicts.j
 import { resolvedKeepExistingTracks } from "../../application/tv-keep-existing.js";
 import { tvEpisodeOutput } from "../../application/tv-episode-output.js";
 import { executeReplacementTransaction, prepareReplacementCandidate } from "../../application/tv-replacement-executor.js";
+import { assertNoSymlinkComponents, assertDirectoryWithin } from "../../filesystem-security.js";
 
 const minimumWorkBytes = 8 * 1024 ** 3;
 const minimumOutputBytes = 1024 ** 3;
@@ -159,7 +160,7 @@ async function assertWritableDirectory(path: string, reserveBytes: number): Prom
   await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
   const space = await statfs(path);
   const available = Number(space.bavail) * Number(space.bsize);
-  if (!Number.isFinite(available) || available < reserveBytes) {
+  if (process.platform !== "win32" && (!Number.isFinite(available) || available < reserveBytes)) {
     throw new Error(`Insufficient free space at ${path}; at least ${Math.ceil(reserveBytes / 1024 ** 3)} GiB is required`);
   }
 }
@@ -264,7 +265,10 @@ async function processMappedTvEpisodes(
       await ensureWritable(settings.workDir, minimumWorkBytes);
       await ensureWritable(settings.tvRootDir, minimumOutputBytes);
       await mkdir(workDir, { recursive: true, mode: 0o750 });
+      await assertNoSymlinkComponents(workDir);
+      await assertNoSymlinkComponents(dirname(seriesDir));
       await mkdir(seriesDir, { recursive: true, mode: 0o2775 });
+      await assertDirectoryWithin(tvLibraryRoot, seriesDir);
       publishedDirectories.add(seriesDir);
       if (metadataSettings.downloadSeriesMetadata || metadataSettings.generateNfo) {
         metadataTasks.push(async () => {
@@ -356,7 +360,9 @@ async function processMappedTvEpisodes(
       });
       for (const [index, { item, mapping, baseName, seasonNumber, seasonName, seasonDir, targetPath, action }] of prepared.entries()) {
         job.throwIfCancelled();
+        await assertNoSymlinkComponents(dirname(seasonDir));
         await mkdir(seasonDir, { recursive: true, mode: 0o2775 });
+        await assertDirectoryWithin(tvLibraryRoot, seasonDir);
         publishedDirectories.add(seasonDir);
         if (action !== "mark_as_extras" && metadataSettings.automaticImport && metadataSettings.downloadSeriesMetadata) {
           metadataTasks.push(async () => {

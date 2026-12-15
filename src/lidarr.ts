@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 export interface LidarrConfig {
   url: string;
   apiKey: string;
@@ -74,6 +76,36 @@ function endpoint(baseUrl: URL, path: string): URL {
   return result;
 }
 
+function forbiddenAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) {
+    const parts = address.split(".").map(Number);
+    const first = parts[0] ?? 999;
+    const second = parts[1] ?? 999;
+    return first === 0 ||
+      (first === 169 && second === 254) ||
+      first >= 224;
+  }
+  if (family === 6) {
+    const normalized = address.toLowerCase();
+    return normalized === "::" ||
+      normalized === "::1" ||
+      normalized.startsWith("fe80:") ||
+      normalized.startsWith("ff") ||
+      normalized.startsWith("::ffff:127.") ||
+      normalized.startsWith("::ffff:0:");
+  }
+  return true;
+}
+
+function assertSafeLidarrDestination(baseUrl: URL): void {
+  const host = baseUrl.hostname.replace(/^\[|\]$/g, "");
+  const direct = isIP(host);
+  if (direct && forbiddenAddress(host)) {
+    throw new Error("Lidarr URL uses a prohibited network address");
+  }
+}
+
 async function requestJson<T>(
   baseUrl: URL,
   apiKey: string,
@@ -82,6 +114,7 @@ async function requestJson<T>(
   signal?: AbortSignal,
   fetcher: Fetcher = fetch
 ): Promise<T> {
+  assertSafeLidarrDestination(baseUrl);
   const timeout = AbortSignal.timeout(15_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;

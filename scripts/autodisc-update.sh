@@ -41,7 +41,15 @@ write_diagnostics() {
     const [path, currentVersion, targetVersion, releaseFound, assetSelected, downloadState, installState, verificationState, lastError] = process.argv.slice(1);
     const temporaryPath = `${path}.${process.pid}.tmp`;
     const report = { currentVersion, targetVersion, releaseFound: releaseFound === "true" ? true : releaseFound === "false" ? false : null, assetSelected: assetSelected || null, downloadState, installState, verificationState, lastError: lastError || null };
-    fs.writeFileSync(temporaryPath, `${JSON.stringify(report)}\n`, { mode: 0o644 });
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+    let fd;
+    try {
+      fd = fs.openSync(temporaryPath, flags, 0o640);
+      fs.writeSync(fd, `${JSON.stringify(report)}\n`);
+      fs.fsyncSync(fd);
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
     fs.chmodSync(temporaryPath, 0o644);
     fs.renameSync(temporaryPath, path);
   ' "$UPDATE_DIAGNOSTICS" "$current_version" "$target_version" "$release_found" "$asset_selected" "$download_state" "$install_state" "$verification_state" "$last_error"
@@ -130,8 +138,13 @@ rollback() {
 }
 trap rollback EXIT
 
-if [ ! -f "$UPDATE_REQUEST" ] || [ -L "$UPDATE_REQUEST" ]; then
+if [ ! -f "$UPDATE_REQUEST" ] || [ -L "$UPDATE_REQUEST" ] || [ ! -O "$UPDATE_REQUEST" ]; then
   echo "No regular AutoDisc update request was found." >&2
+  exit 1
+fi
+REQUEST_MODE=$(stat -c '%a' "$UPDATE_REQUEST")
+if [ "$REQUEST_MODE" != "600" ]; then
+  echo "AutoDisc update request has unsafe permissions." >&2
   exit 1
 fi
 version=$(cat "$UPDATE_REQUEST")
@@ -166,60 +179,62 @@ latest=$(node --input-type=module -e '
     return compare(left, right);
   });
   const latest = versions.at(-1);
+  const release = tags.find((tag) => tag.name === latest);
+  const commitSha = release?.commit?.sha;
+  if (!/^[0-9a-f]{40}$/i.test(commitSha || "")) throw new Error("The latest tag has no immutable commit identity");
   const installed = `v${JSON.parse(readFileSync("/opt/autodisc/package.json", "utf8")).version}`;
   if (compare(latest, installed) <= 0) throw new Error("No newer stable AutoDisc version is available");
   console.log(latest);
+  console.log(commitSha.toLowerCase());
 ')
-if [ "$version" != "$latest" ]; then
+LATEST_VERSION=$(printf '%s\n' "$latest" | sed -n '1p')
+LATEST_COMMIT=$(printf '%s\n' "$latest" | sed -n '2p')
+if [ "$version" != "$LATEST_VERSION" ] || [ -z "$LATEST_COMMIT" ]; then
   echo "Requested version is no longer the latest stable AutoDisc tag." >&2
   exit 1
 fi
 
 release_found=true
-asset_selected="https://github.com/nick709r/DVDTOJELLYFIN/archive/refs/tags/$version.tar.gz"
+asset_selected="https://codeload.github.com/nick709r/DVDTOJELLYFIN/tar.gz/$LATEST_COMMIT"
 record_event releaseFound
 write_status applying
 failure_phase=download
-BUILD_DIR=$(mktemp -d /opt/autodisc-update.XXXXXX)
-chown autodisc:autodisc "$BUILD_DIR"
+BUILD_DIR=$(mktemp -d -m 0700 /opt/autodisc-update.XXXXXX)
 download_state=in_progress
 record_event downloadStarted
-setpriv --reuid=autodisc --regid=autodisc --init-groups --reset-env -- env HOME=/var/lib/autodisc sh -c '
-  set -eu
-  build_dir=$1
-  asset_url=$2
-  cd "$build_dir"
-  curl --fail --silent --show-error --location --max-time 180 \
-    "$asset_url" --output source.tar.gz
-  test -s source.tar.gz
-  tar -tzf source.tar.gz >/dev/null
-' autodisc "$BUILD_DIR" "$asset_selected"
+curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 180 \
+  --output "$BUILD_DIR/source.tar.gz" "$asset_selected"
+test -s "$BUILD_DIR/source.tar.gz"
+tar -tzf "$BUILD_DIR/source.tar.gz" >/dev/null
+if tar -tvzf "$BUILD_DIR/source.tar.gz" | grep -E '^[lh]' >/dev/null; then
+  echo "The update archive contains symbolic links or hard links." >&2
+  exit 1
+fi
+if tar -tzf "$BUILD_DIR/source.tar.gz" | grep -E '(^/|\.\./|/../)' >/dev/null; then
+  echo "The update archive contains unsafe path components." >&2
+  exit 1
+fi
 download_state=completed
 record_event downloadCompleted
 
 install_state=in_progress
 failure_phase=build_and_install
 record_event installStarted
-setpriv --reuid=autodisc --regid=autodisc --init-groups --reset-env -- env HOME=/var/lib/autodisc sh -c '
-  set -eu
-  build_dir=$1
-  requested_version=$2
-  cd "$build_dir"
-  tar -xzf source.tar.gz
-  set -- "$build_dir"/DVDTOJELLYFIN-*
-  [ -d "$1" ]
-  source_dir=$1
-  manifest_version=$(node -p "require(\"$source_dir/package.json\").version")
-  [ "$manifest_version" = "${requested_version#v}" ]
-  cd "$source_dir"
-  npm ci --include=dev --ignore-scripts --no-audit --no-fund
-  native_prebuild="node_modules/better-sqlite3/prebuilds/linux-$(node -p process.arch).node"
-  if [ ! -f "$native_prebuild" ]; then
-    npm rebuild better-sqlite3 --no-audit --no-fund
-  fi
-  npm run build
-  npm prune --omit=dev --ignore-scripts --no-audit --no-fund
-' autodisc "$BUILD_DIR" "$version"
+cd "$BUILD_DIR"
+tar --no-same-owner --no-same-permissions -xzf source.tar.gz
+set -- "$BUILD_DIR"/DVDTOJELLYFIN-*
+[ -d "$1" ]
+SOURCE_DIR=$1
+manifest_version=$(node -p "require(\"$SOURCE_DIR/package.json\").version")
+[ "$manifest_version" = "${version#v}" ]
+cd "$SOURCE_DIR"
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+native_prebuild="node_modules/better-sqlite3/prebuilds/linux-$(node -p process.arch).node"
+if [ ! -f "$native_prebuild" ]; then
+  npm rebuild better-sqlite3 --no-audit --no-fund
+fi
+npm run build
+npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
 set -- "$BUILD_DIR"/DVDTOJELLYFIN-*
 SOURCE_DIR=$1

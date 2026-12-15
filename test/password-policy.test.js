@@ -21,14 +21,14 @@ test("simple passwords are accepted and migrated administrators must choose a ne
   const setup = await app.inject({
     method: "POST",
     url: "/api/v1/setup",
-    payload: { username: "admin", password: "abcd", confirmPassword: "abcd" }
+    payload: { username: "admin", password: "InitialPassword123!", confirmPassword: "InitialPassword123!" }
   });
   assert.equal(setup.statusCode, 201);
   assert.equal(repositories.setup.get().passwordChangeRequired, false);
 
   // Simulate an installation upgraded by migration 23.
   db.prepare("UPDATE setup_state SET password_change_required = 1 WHERE id = 1").run();
-  const login = await app.inject({ method: "POST", url: "/api/v1/login", payload: { username: "admin", password: "abcd" } });
+  const login = await app.inject({ method: "POST", url: "/api/v1/login", payload: { username: "admin", password: "InitialPassword123!" } });
   assert.equal(login.statusCode, 200);
   assert.equal(login.json().passwordChangeRequired, true);
   const cookie = login.headers["set-cookie"].split(";")[0];
@@ -38,18 +38,18 @@ test("simple passwords are accepted and migrated administrators must choose a ne
   assert.equal(blocked.statusCode, 403);
   assert.equal(blocked.json().passwordChangeRequired, true);
 
-  const same = await authed({ method: "POST", url: "/api/v1/account/password", payload: { password: "abcd", confirmPassword: "abcd" } });
+  const same = await authed({ method: "POST", url: "/api/v1/account/password", payload: { currentPassword: "InitialPassword123!", password: "InitialPassword123!", confirmPassword: "InitialPassword123!" } });
   assert.equal(same.statusCode, 400);
-  const short = await authed({ method: "POST", url: "/api/v1/account/password", payload: { password: "xyz", confirmPassword: "xyz" } });
+  const short = await authed({ method: "POST", url: "/api/v1/account/password", payload: { currentPassword: "InitialPassword123!", password: "xyz", confirmPassword: "xyz" } });
   assert.equal(short.statusCode, 400);
-  const mismatch = await authed({ method: "POST", url: "/api/v1/account/password", payload: { password: "wxyz", confirmPassword: "wxy2" } });
+  const mismatch = await authed({ method: "POST", url: "/api/v1/account/password", payload: { currentPassword: "InitialPassword123!", password: "ChangedPassword123!", confirmPassword: "ChangedPassword12!" } });
   assert.equal(mismatch.statusCode, 400);
-  const changed = await authed({ method: "POST", url: "/api/v1/account/password", payload: { password: "wxyz", confirmPassword: "wxyz" } });
+  const changed = await authed({ method: "POST", url: "/api/v1/account/password", payload: { currentPassword: "InitialPassword123!", password: "ChangedPassword123!", confirmPassword: "ChangedPassword123!" } });
   assert.equal(changed.statusCode, 200);
 
   assert.equal((await authed({ method: "GET", url: "/api/v1/settings" })).statusCode, 200);
-  assert.equal((await app.inject({ method: "POST", url: "/api/v1/login", payload: { username: "admin", password: "abcd" } })).statusCode, 401);
-  const relogin = await app.inject({ method: "POST", url: "/api/v1/login", payload: { username: "admin", password: "wxyz" } });
+  assert.equal((await app.inject({ method: "POST", url: "/api/v1/login", payload: { username: "admin", password: "InitialPassword123!" } })).statusCode, 401);
+  const relogin = await app.inject({ method: "POST", url: "/api/v1/login", payload: { username: "admin", password: "ChangedPassword123!" } });
   assert.equal(relogin.statusCode, 200);
   assert.equal(relogin.json().passwordChangeRequired, false);
 });

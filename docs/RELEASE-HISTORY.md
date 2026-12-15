@@ -2,6 +2,12 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.8.3
+
+- Closed code-scanning findings across authentication, sessions, password changes, path handling, Lidarr requests, updater integrity and Review Centre rendering.
+- Added request body limits and health caching/rate limiting, stronger administrator password requirements and current-password verification.
+- Added symlink-aware configured-directory validation and safer immutable-commit update downloads.
+
 ### Version 2.8.2
 
 - Polished the AutoDisc 4.0 design system across Dashboard, Review Centre, History, Storage, Diagnostics, Metadata and Settings.

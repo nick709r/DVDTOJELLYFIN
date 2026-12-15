@@ -1,7 +1,7 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fastifyRateLimit from "@fastify/rate-limit";
-import { randomBytes, scryptSync } from "node:crypto";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { access, lstat, mkdir, open, readdir, realpath, rename, stat, statfs, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -58,6 +58,7 @@ import {
 import type { ReviewCategory, ReviewItem, ReviewSeverity, ReviewStatus } from "./domain/reviews.js";
 import type { ReviewJob } from "./domain/review-jobs.js";
 import { outputDestinationsPayloadIsValid, outputPath, outputTarget, type OutputMedia } from "./output-destinations.js";
+import { assertSafeConfiguredDirectory, normalizeAbsoluteConfiguredPath } from "./filesystem-security.js";
 import {
   activePublishingDirectories,
   pathsOverlap,
@@ -76,7 +77,10 @@ import {
   type StorageCleanupResult
 } from "./application/storage-lifecycle-service.js";
 
-export const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? getSettings().logLevel } });
+export const app = Fastify({
+  logger: { level: process.env.LOG_LEVEL ?? getSettings().logLevel },
+  bodyLimit: 1024 * 1024
+});
 const capabilityService = new CapabilityService(getSettings);
 const reviewQueueCleanup = new ReviewQueueCleanupService(db, getSettings);
 const storageLifecycle = new StorageLifecycleService(db, getSettings, reviewQueueCleanup);
@@ -131,6 +135,7 @@ const tvValidation = new TvValidationService(
 );
 const tvReview = new TvReviewService(repositories.tvEpisodeFeedback, repositories.tvProcessingPlans);
 const sessions = new Map<string, number>();
+const eventStreams = new Set<{ token: string | undefined; close: () => void }>();
 const setupAttempts = new Map<string, { count: number; resetAt: number }>();
 let unauthorizedRateLimit: ReturnType<typeof app.rateLimit>;
 const staticRoot = join(dirname(fileURLToPath(import.meta.url)), "../web");
@@ -143,6 +148,20 @@ function sessionToken(request: FastifyRequest): string | undefined {
   const cookie = request.headers.cookie;
   const match = cookie?.match(/(?:^|;\s*)autodisc_session=([a-f0-9]+)/);
   return match?.[1];
+}
+
+function normalizedRequestPath(request: FastifyRequest): string {
+  let path = request.raw.url?.split("?")[0] ?? "/";
+  for (let index = 0; index < 3; index += 1) {
+    try {
+      const decoded = decodeURIComponent(path);
+      if (decoded === path) break;
+      path = decoded;
+    } catch {
+      break;
+    }
+  }
+  return path.replace(/\\/g, "/");
 }
 
 function isAuthenticated(request: FastifyRequest): boolean {
@@ -158,24 +177,27 @@ function isAuthenticated(request: FastifyRequest): boolean {
 
 app.addHook("onRequest", async (request, reply) => {
   const setupComplete = repositories.setup.get().setupComplete;
+  const requestPath = normalizedRequestPath(request);
   if (!setupComplete) {
-    if (request.url === "/" || request.url === "/setup" ||
-      request.url === "/api/v1/setup/status" || request.url === "/api/v1/setup") return;
-    if (request.url.startsWith("/api/")) {
+    if (requestPath === "/" || requestPath === "/setup" ||
+      requestPath === "/api/v1/setup/status" || requestPath === "/api/v1/setup") return;
+    if (requestPath.startsWith("/api/")) {
       return reply.code(503).send({ error: "Initial administrator setup is required", setupRequired: true });
     }
     return reply.redirect("/setup");
   }
-  if (request.url === "/setup") return reply.redirect("/");
+  if (requestPath === "/setup") return reply.redirect("/");
 });
 
 app.addHook("preHandler", async (request, reply) => {
-  if (!request.url.startsWith("/api/") || request.url === "/api/health" || request.url === "/api/v1/login") return;
+  const requestPath = normalizedRequestPath(request);
+  if (!requestPath.startsWith("/api/") || requestPath === "/api/health" ||
+    requestPath === "/api/v1/login" || requestPath === "/api/v1/setup/status") return;
   if (passwordConfigured() && !isAuthenticated(request)) {
     await unauthorizedRateLimit.call(app, request, reply);
     return reply.code(401).send({ error: "Authentication required" });
   }
-  if (repositories.setup.get().passwordChangeRequired && !passwordChangeAllowedPaths.has(request.url.split("?")[0] ?? "")) {
+  if (repositories.setup.get().passwordChangeRequired && !passwordChangeAllowedPaths.has(requestPath)) {
     return reply.code(403).send({ error: "You must set a new password before continuing", passwordChangeRequired: true });
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.origin) {
@@ -196,10 +218,17 @@ app.register(fastifyStatic, { root: staticRoot, prefix: "/", index: false });
 app.register(fastifyRateLimit, { global: false });
 
 function validAdministratorPassword(password: string): boolean {
-  return password.length >= 4 && password.length <= 256;
+  if (password.length < 12 || password.length > 256) return false;
+  const classes = [
+    /[a-z]/.test(password),
+    /[A-Z]/.test(password),
+    /\d/.test(password),
+    /[^A-Za-z0-9]/.test(password)
+  ].filter(Boolean).length;
+  return classes >= 3;
 }
 
-const passwordRuleMessage = "Password must be at least 4 characters";
+const passwordRuleMessage = "Password must be 12 to 256 characters and contain at least 3 of: lowercase, uppercase, numbers, symbols";
 
 const passwordChangeAllowedPaths = new Set(["/api/v1/account/password", "/api/v1/logout", "/api/v1/setup/status"]);
 
@@ -208,6 +237,14 @@ app.get("/api/v1/setup/status", async () => ({
 }));
 
 app.post<{ Body: unknown }>("/api/v1/setup", async (request, reply) => {
+  if (request.headers.origin) {
+    try {
+      const origin = new URL(request.headers.origin);
+      if (origin.host !== request.headers.host) return reply.code(403).send({ error: "Cross-origin setup is not allowed" });
+    } catch {
+      return reply.code(403).send({ error: "Invalid setup origin" });
+    }
+  }
   if (repositories.setup.get().setupComplete) {
     return reply.code(409).send({ error: "Initial setup has already been completed" });
   }
@@ -278,11 +315,21 @@ function publicSettings(settings: AppSettings): Omit<AppSettings,
   };
 }
 
-function setSessionCookie(reply: FastifyReply, token: string, maxAge: number): void {
-  reply.header(
-    "Set-Cookie",
-    `autodisc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`
-  );
+function setSessionCookie(request: FastifyRequest, reply: FastifyReply, token: string, maxAge: number): void {
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  const forwardedHttps = typeof forwardedProto === "string"
+    ? (forwardedProto.split(",")[0] ?? "").trim() === "https"
+    : false;
+  const secure = request.protocol === "https" ||
+    forwardedHttps;
+  reply.header("Set-Cookie",
+    `autodisc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`);
+}
+
+function closeEventStreamsForToken(token: string | undefined): void {
+  for (const stream of eventStreams) {
+    if (!token || stream.token === token) stream.close();
+  }
 }
 
 app.after(() => {
@@ -298,27 +345,34 @@ app.after(() => {
     }
     const token = randomBytes(32).toString("hex");
     sessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
-    setSessionCookie(reply, token, 12 * 60 * 60);
+    setSessionCookie(request, reply, token, 12 * 60 * 60);
     return reply.send({ ok: true, passwordChangeRequired: repositories.setup.get().passwordChangeRequired });
   });
 });
 
-app.post<{ Body: { password?: unknown; confirmPassword?: unknown } }>("/api/v1/account/password", async (request, reply) => {
+app.post<{ Body: { currentPassword?: unknown; password?: unknown; confirmPassword?: unknown } }>("/api/v1/account/password", async (request, reply) => {
   const state = repositories.setup.get();
-  const { password, confirmPassword } = request.body ?? {};
+  const adminUsername = state.adminUsername ?? "";
+  const { currentPassword, password, confirmPassword } = request.body ?? {};
+  if (typeof currentPassword !== "string" || !adminUsername ||
+    !repositories.setup.authenticate(adminUsername, currentPassword)) {
+    return reply.code(401).send({ error: "Current password is incorrect" });
+  }
   if (typeof password !== "string" || !validAdministratorPassword(password)) {
     return reply.code(400).send({ error: passwordRuleMessage });
   }
   if (confirmPassword !== password) {
     return reply.code(400).send({ error: "Password confirmation does not match" });
   }
-  if (state.adminUsername && repositories.setup.authenticate(state.adminUsername, password)) {
+  if (repositories.setup.authenticate(adminUsername, password)) {
     return reply.code(400).send({ error: "Choose a password different from the current one" });
   }
   const salt = randomBytes(16);
   repositories.setup.updatePassword(salt.toString("hex"), scryptSync(password, salt, 64).toString("hex"));
   const current = sessionToken(request);
   for (const token of [...sessions.keys()]) if (token !== current) sessions.delete(token);
+  closeEventStreamsForToken(undefined);
+  closeEventStreamsForToken(current);
   app.log.info("Administrator password changed");
   return reply.send({ ok: true });
 });
@@ -326,11 +380,23 @@ app.post<{ Body: { password?: unknown; confirmPassword?: unknown } }>("/api/v1/a
 app.post("/api/v1/logout", async (request, reply) => {
   const token = sessionToken(request);
   if (token) sessions.delete(token);
-  reply.header("Set-Cookie", "autodisc_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+  closeEventStreamsForToken(token);
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  const forwardedHttps = typeof forwardedProto === "string"
+    ? (forwardedProto.split(",")[0] ?? "").trim() === "https"
+    : false;
+  const secure = request.protocol === "https" ||
+    forwardedHttps;
+  reply.header("Set-Cookie",
+    `autodisc_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`);
   return reply.send({ ok: true });
 });
 
-app.get("/api/health", async () => {
+let healthCache: { expiresAt: number; value: Record<string, unknown> } | undefined;
+app.get("/api/health", {
+  config: { rateLimit: { max: 30, timeWindow: "1 minute" } }
+}, async () => {
+  if (healthCache && healthCache.expiresAt > Date.now()) return healthCache.value;
   const checks: Record<string, boolean> = {};
   for (const [name, command, versionArg] of [
     ["ffmpeg", process.env.FFMPEG_COMMAND ?? "ffmpeg", "-version"],
@@ -348,12 +414,14 @@ app.get("/api/health", async () => {
   }
   checks.makemkv = await executableAvailable(process.env.MAKEMKV_COMMAND ?? "makemkvcon");
   const requiredChecks = Object.entries(checks).filter(([name]) => name !== "makemkv");
-  return {
+  const value = {
     status: "ok",
     checks,
     ready: requiredChecks.every(([, ready]) => ready),
     dvdReady: checks.makemkv ?? false
   };
+  healthCache = { expiresAt: Date.now() + 20_000, value };
+  return value;
 });
 
 function jobWithClassification(job: Job): Job {
@@ -2612,19 +2680,21 @@ app.get("/api/v1/tv/validation/export", async (_request, reply) => {
 });
 
 function validAbsolutePath(value: unknown): value is string {
-  return typeof value === "string" && value.startsWith("/") && !value.includes("\0");
+  if (typeof value !== "string") return false;
+  try {
+    normalizeAbsoluteConfiguredPath(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function validateDirectory(path: string): Promise<void> {
-  const info = await stat(path);
-  if (!info.isDirectory()) throw new Error(`${path} is not a directory`);
-  await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
+  await assertSafeConfiguredDirectory(path, { writable: true });
 }
 
 async function validateReadableDirectory(path: string): Promise<void> {
-  const info = await stat(path);
-  if (!info.isDirectory()) throw new Error(`${path} is not a directory`);
-  await access(path, constants.R_OK | constants.X_OK);
+  await assertSafeConfiguredDirectory(path, { writable: false });
 }
 
 interface PathCheck {
@@ -2639,7 +2709,8 @@ interface PathCheck {
 async function checkDirectoryPermissions(name: string, path: string, writable: boolean): Promise<PathCheck> {
   let space: Pick<PathCheck, "availableBytes" | "spaceError"> = {};
   try {
-    if (!validAbsolutePath(path)) throw new Error("Path must be an absolute Linux path");
+    path = normalizeAbsoluteConfiguredPath(path);
+    await assertSafeConfiguredDirectory(path, { writable });
     const info = await stat(path);
     if (!info.isDirectory()) throw new Error("Path is not a directory");
     try {
@@ -2984,8 +3055,11 @@ app.post("/api/v1/paths/tv-staging/auto-fix", async (_request, reply) => {
 });
 
 app.get<{ Querystring: { path?: string } }>("/api/v1/directories", async (request, reply) => {
-  const path = request.query.path ?? "/";
-  if (!validAbsolutePath(path) || path.length > 4096) {
+  let path: string;
+  try {
+    path = normalizeAbsoluteConfiguredPath(request.query.path ?? "/");
+    await assertSafeConfiguredDirectory(path, { writable: false });
+  } catch {
     return reply.code(400).send({ error: "Directory path must be an absolute path" });
   }
   try {
@@ -3220,28 +3294,33 @@ app.put<{ Body: unknown }>("/api/v1/settings", async (request, reply) => {
   const patch: Partial<AppSettings> = {};
   const currentSettings = getSettings();
   if ("moviesDir" in body) {
-    if (!validAbsolutePath(body.moviesDir)) return reply.code(400).send({ error: "Movies path must be an absolute Linux path" });
+    let moviesDir: string;
+    try { moviesDir = normalizeAbsoluteConfiguredPath(body.moviesDir); }
+    catch { return reply.code(400).send({ error: "Movies path must be an absolute filesystem path" }); }
     try {
-      await ensureWritableDirectory(body.moviesDir);
+      await ensureWritableDirectory(moviesDir);
     } catch (error) {
       return reply.code(400).send({ error: `Movies path must be creatable and writable by AutoDisc: ${error instanceof Error ? error.message : "validation failed"}` });
     }
-    patch.moviesDir = body.moviesDir;
+    patch.moviesDir = moviesDir;
   }
   if ("musicDir" in body) {
-    if (!validAbsolutePath(body.musicDir)) return reply.code(400).send({ error: "Music path must be an absolute Linux path" });
+    let musicDir: string;
+    try { musicDir = normalizeAbsoluteConfiguredPath(body.musicDir); }
+    catch { return reply.code(400).send({ error: "Music path must be an absolute filesystem path" }); }
     try {
-      await ensureWritableDirectory(body.musicDir);
+      await ensureWritableDirectory(musicDir);
     } catch (error) {
       return reply.code(400).send({ error: `Music path must be creatable and writable by AutoDisc: ${error instanceof Error ? error.message : "validation failed"}` });
     }
-    patch.musicDir = body.musicDir;
+    patch.musicDir = musicDir;
   }
   if ("tvRootDir" in body) {
-    const tvRootDir = typeof body.tvRootDir === "string" ? body.tvRootDir : "";
-    if (!validAbsolutePath(tvRootDir)) {
+    let tvRootDir: string;
+    try { tvRootDir = normalizeAbsoluteConfiguredPath(body.tvRootDir); }
+    catch {
       const failure = "TV root must be an absolute Linux path";
-      createTvPathReview(tvRootDir, failure);
+      createTvPathReview(typeof body.tvRootDir === "string" ? body.tvRootDir : "", failure);
       return reply.code(400).send({ error: failure });
     }
     try {
@@ -3257,32 +3336,44 @@ app.put<{ Body: unknown }>("/api/v1/settings", async (request, reply) => {
     patch.tvRootDir = tvRootDir;
   }
   if ("lidarrImportDir" in body) {
-    if (!validAbsolutePath(body.lidarrImportDir)) return reply.code(400).send({ error: "Lidarr import path must be an absolute Linux path" });
+    let lidarrImportDir: string;
+    try { lidarrImportDir = normalizeAbsoluteConfiguredPath(body.lidarrImportDir); }
+    catch { return reply.code(400).send({ error: "Lidarr import path must be an absolute filesystem path" }); }
     try {
-      await validateDirectory(body.lidarrImportDir);
+      await validateDirectory(lidarrImportDir);
     } catch {
       return reply.code(400).send({ error: "Lidarr import path must exist and be readable and writable by AutoDisc" });
     }
-    patch.lidarrImportDir = body.lidarrImportDir;
+    patch.lidarrImportDir = lidarrImportDir;
   }
   if ("workDir" in body) {
-    if (!validAbsolutePath(body.workDir)) return reply.code(400).send({ error: "Work path must be an absolute Linux path" });
+    let workDir: string;
+    try { workDir = normalizeAbsoluteConfiguredPath(body.workDir); }
+    catch { return reply.code(400).send({ error: "Work path must be an absolute filesystem path" }); }
     try {
-      await validateDirectory(body.workDir);
+      await validateDirectory(workDir);
     } catch {
       return reply.code(400).send({ error: "Work path must exist and be readable and writable by AutoDisc" });
     }
-    patch.workDir = body.workDir;
+    patch.workDir = workDir;
   }
   if ("tvStagingDir" in body) {
     if (typeof body.tvStagingDir !== "string") {
       return reply.code(400).send({ error: "TV staging path must be a string" });
     }
     const stagingPath = body.tvStagingDir.trim();
-    if (stagingPath && (!validAbsolutePath(stagingPath) || stagingPath.length > 4096 || resolve(stagingPath) === sep)) {
+    let normalizedStagingPath = "";
+    if (stagingPath) {
+      try { normalizedStagingPath = normalizeAbsoluteConfiguredPath(stagingPath); }
+      catch { return reply.code(400).send({ error: "TV staging path must be an absolute Linux path other than the filesystem root" }); }
+      await assertSafeConfiguredDirectory(normalizedStagingPath, { writable: true, create: true }).catch((error) => {
+        throw error;
+      });
+    }
+    if (normalizedStagingPath && resolve(normalizedStagingPath) === sep) {
       return reply.code(400).send({ error: "TV staging path must be an absolute Linux path other than the filesystem root" });
     }
-    patch.tvStagingDir = stagingPath;
+    patch.tvStagingDir = normalizedStagingPath;
   }
   if ("opticalDevice" in body) {
     if (typeof body.opticalDevice !== "string") return reply.code(400).send({ error: "Invalid optical device path" });
@@ -3548,6 +3639,12 @@ app.put<{ Body: unknown }>("/api/v1/settings", async (request, reply) => {
     if (typeof body.adminPassword !== "string" || !validAdministratorPassword(body.adminPassword)) {
       return reply.code(400).send({ error: passwordRuleMessage });
     }
+    const state = repositories.setup.get();
+    const adminUsername = state.adminUsername ?? "";
+    if (typeof body.currentPassword !== "string" || !adminUsername ||
+      !repositories.setup.authenticate(adminUsername, body.currentPassword)) {
+      return reply.code(401).send({ error: "Current password is incorrect" });
+    }
   }
   if ("logLevel" in body) {
     if (!["debug", "info", "warn", "error"].includes(String(body.logLevel))) {
@@ -3581,7 +3678,8 @@ app.put<{ Body: unknown }>("/api/v1/settings", async (request, reply) => {
       else if (target === "lidarr") path = profile.lidarr.artistRoot;
       else if (target === "folder") path = profile.folder[media];
       else path = outputPath(routedSettings, media);
-      if (!validAbsolutePath(path)) {
+      try { path = normalizeAbsoluteConfiguredPath(path); }
+      catch {
         return reply.code(400).send({ error: `Configure an absolute output path for ${media} in the active profile` });
       }
       try {
@@ -3641,6 +3739,7 @@ app.put<{ Body: unknown }>("/api/v1/settings", async (request, reply) => {
     const salt = randomBytes(16);
     repositories.setup.updatePassword(salt.toString("hex"), scryptSync(body.adminPassword, salt, 64).toString("hex"));
     sessions.clear();
+    closeEventStreamsForToken(undefined);
   }
   app.log.level = saved.logLevel;
   configureLogLevel(saved.logLevel);
@@ -3659,7 +3758,17 @@ app.get("/api/v1/events", async (request, reply) => {
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive"
   });
+  const token = sessionToken(request);
+  const stream = {
+    token,
+    close: () => reply.raw.end()
+  };
+  eventStreams.add(stream);
   const write = (): void => {
+    if (!token || !isAuthenticated(request)) {
+      reply.raw.end();
+      return;
+    }
     const active = activeJob();
     const state = active?.status ?? getRuntimeStatus();
     const manualMusicMetadata = active ? getManualMusicMetadataPrompt(active.id) : null;
@@ -3673,11 +3782,16 @@ app.get("/api/v1/events", async (request, reply) => {
   events.on("status", onStatus);
   write();
   const keepalive = setInterval(() => {
+    if (!token || !isAuthenticated(request)) {
+      reply.raw.end();
+      return;
+    }
     if (!reply.raw.write(":keepalive\n\n")) reply.raw.end();
   }, 20_000);
   reply.raw.on("close", () => {
     clearInterval(keepalive);
     events.off("status", onStatus);
+    eventStreams.delete(stream);
   });
 });
 

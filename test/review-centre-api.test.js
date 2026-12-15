@@ -15,13 +15,13 @@ test("Review Centre workspace exposes intelligence without changing engine polic
     const setup = await app.inject({
       method: "POST",
       url: "/api/v1/setup",
-      payload: { username: "admin", password: "password", confirmPassword: "password" }
+      payload: { username: "admin", password: "ReviewPassword123!", confirmPassword: "ReviewPassword123!" }
     });
     assert.equal(setup.statusCode, 201);
     const login = await app.inject({
       method: "POST",
       url: "/api/v1/login",
-      payload: { username: "admin", password: "password" }
+      payload: { username: "admin", password: "ReviewPassword123!" }
     });
     const cookie = login.headers["set-cookie"].split(";")[0];
 

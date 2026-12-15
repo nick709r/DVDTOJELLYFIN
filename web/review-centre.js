@@ -29,6 +29,16 @@ function escape(value) {
     .replaceAll("'", "&#39;");
 }
 
+function safeMediaUrl(value) {
+  if (typeof value !== "string" || !value) return "";
+  try {
+    const url = new URL(value, location.origin);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
 function episodeKey(episode) {
   return `${episode.seasonNumber}:${episode.episodeNumber}`;
 }
@@ -280,6 +290,8 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     const confidence = confidencePercent(item.confidence);
     const band = item.confidenceBand || "low";
     const artwork = item.artwork || {};
+    const posterUrl = safeMediaUrl(artwork.poster);
+    const backdropUrl = safeMediaUrl(artwork.backdrop);
     const alternativeButton = '<button class="button secondary" data-review3-action="choose-series">Choose different series</button>';
     const accepted = identificationReady();
     const action = band === "low" || !item.seriesName
@@ -287,12 +299,11 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
       : accepted
         ? '<span class="review3-accepted"><span aria-hidden="true">✓</span> Identification accepted</span>'
         : `<button class="button primary" data-review3-action="accept-identification">Looks correct</button>`;
-    return `<section class="review3-hero ${artwork.backdrop ? "has-backdrop" : ""}"
-        ${artwork.backdrop ? `style="--review3-backdrop:url('${escape(artwork.backdrop)}')"` : ""}>
+    return `<section class="review3-hero ${backdropUrl ? "has-backdrop" : ""}" data-review3-backdrop="${escape(backdropUrl)}">
       <div class="review3-hero-wash"></div>
       <div class="review3-hero-content">
-        ${artwork.poster
-          ? `<img class="review3-poster" src="${escape(artwork.poster)}" alt="${escape(item.seriesName || "TV series")} poster" referrerpolicy="no-referrer">`
+        ${posterUrl
+          ? `<img class="review3-poster" src="${escape(posterUrl)}" alt="${escape(item.seriesName || "TV series")} poster" referrerpolicy="no-referrer">`
           : '<div class="review3-poster review3-poster-fallback">TV</div>'}
         <div class="review3-series">
           <p class="review3-eyebrow">${band === "high" ? "AUTODISC IS CONFIDENT" : band === "medium" ? "AUTODISC SUGGESTS" : "MANUAL IDENTIFICATION NEEDED"}</p>
@@ -345,8 +356,8 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
       ${state.searchError ? `<p class="review3-inline-error">${escape(state.searchError)}</p>` : ""}
       <div class="review3-candidate-grid">${state.candidates.length && showAlternatives
         ? state.candidates.map((candidate) => `<button class="review3-candidate" type="button" data-review3-action="choose-candidate" data-candidate-id="${escape(candidate.id)}">
-          ${candidate.posterUrl || candidate.poster
-            ? `<img src="${escape(candidate.posterUrl || candidate.poster)}" alt="" referrerpolicy="no-referrer" loading="lazy">`
+          ${safeMediaUrl(candidate.posterUrl || candidate.poster)
+            ? `<img src="${escape(safeMediaUrl(candidate.posterUrl || candidate.poster))}" alt="" referrerpolicy="no-referrer" loading="lazy">`
             : '<span class="review3-candidate-placeholder">TV</span>'}
           <span><b>${escape(candidate.title)}</b><small>${candidate.year || "Year unknown"} · ${escape(candidate.providerName || candidate.provider || "Metadata")}</small>
             <em>${escape(candidate.overview || "Choose this series as the working identification.")}</em></span>
@@ -363,11 +374,15 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     const candidate = track.candidates?.[0];
     const selected = state.selectedTrackId === track.trackId;
     const activePreview = state.activePreviewId === track.trackId;
+    const thumbnailUrl = safeMediaUrl(track.thumbnailUrl);
+    const previewUrl = safeMediaUrl(track.previewUrl);
     return `<article class="review3-track ${selected ? "selected" : ""}" data-track-id="${escape(track.trackId)}"
       draggable="true" tabindex="0" aria-label="Track ${escape(track.trackId)}">
       <div class="review3-track-main">
-        <img class="review3-track-frame" src="${escape(track.thumbnailUrl)}" alt="Frame from ${escape(track.title)}" loading="lazy"
-          onerror="this.classList.add('failed')">
+        ${thumbnailUrl
+          ? `<img class="review3-track-frame" src="${escape(thumbnailUrl)}" alt="Frame from ${escape(track.title)}" loading="lazy"
+          onerror="this.classList.add('failed')">`
+          : '<div class="review3-track-frame"></div>'}
         <div class="review3-track-info">
           <div><span>TRACK ${escape(track.trackId)}</span><b title="${escape(track.title)}">${escape(track.title)}</b></div>
           <p>${duration(track.durationSeconds)} · ${escape(track.resolution || "Resolution unavailable")}</p>
@@ -378,7 +393,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
         </span>
       </div>
       ${activePreview ? `<div class="review3-inline-preview">
-        <video controls autoplay playsinline preload="metadata" src="${escape(track.previewUrl)}"></video>
+        ${previewUrl ? `<video controls autoplay playsinline preload="metadata" src="${escape(previewUrl)}"></video>` : ""}
         <p>45-second preview · Original: ${duration(track.durationSeconds)} · The original staged file is unchanged.</p>
       </div>` : ""}
       <div class="review3-assignment-target ${episodes.length ? "matched" : ""}" data-drop-track="${escape(track.trackId)}">
@@ -500,6 +515,11 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
       ${renderBoard()}
       ${renderFooter()}
     </div>`;
+    const hero = root.querySelector(".review3-hero");
+    const backdrop = hero?.dataset.review3Backdrop;
+    if (hero && backdrop) {
+      hero.style.setProperty("--review3-backdrop", `url("${backdrop.replaceAll('"', "%22").replaceAll("\\", "%5C")}")`);
+    }
   }
 
   async function chooseCandidate(candidateId) {

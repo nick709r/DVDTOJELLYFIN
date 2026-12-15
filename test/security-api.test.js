@@ -15,13 +15,13 @@ test("login is rate-limited and saved Lidarr credentials stay bound to the confi
   try {
     const setup = await app.inject({
       method: "POST", url: "/api/v1/setup",
-      payload: { username: "admin", password: "password", confirmPassword: "password" }
+      payload: { username: "admin", password: "SecurityPassword123!", confirmPassword: "SecurityPassword123!" }
     });
     assert.equal(setup.statusCode, 201);
     const login = await app.inject({
       method: "POST", url: "/api/v1/login",
       remoteAddress: "127.0.0.2",
-      payload: { username: "admin", password: "password" }
+      payload: { username: "admin", password: "SecurityPassword123!" }
     });
     assert.equal(login.statusCode, 200);
     const cookie = login.headers["set-cookie"].split(";")[0];
@@ -36,7 +36,7 @@ test("login is rate-limited and saved Lidarr credentials stay bound to the confi
     const limited = await app.inject({
       method: "POST", url: "/api/v1/login",
       remoteAddress: "127.0.0.3",
-      payload: { username: "admin", password: "password" }
+      payload: { username: "admin", password: "SecurityPassword123!" }
     });
     assert.equal(limited.statusCode, 429);
     assert.ok(limited.headers["retry-after"]);

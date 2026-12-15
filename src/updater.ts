@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repository = "nick709r/DVDTOJELLYFIN";
+const [repositoryOwner, repositoryName] = repository.split("/");
 const updateDirectory = process.env.AUTODISC_UPDATE_DIRECTORY ?? "/var/lib/autodisc/updater";
 const updateRequestPath = process.env.AUTODISC_UPDATE_REQUEST_PATH ?? join(updateDirectory, "request");
 const updateStatusPath = process.env.AUTODISC_UPDATE_STATUS_PATH ?? join(updateDirectory, "status");
@@ -111,12 +112,21 @@ export async function checkForUpdate(fetcher: typeof fetch = fetch): Promise<Upd
   const latestVersion = versions.reduce((latest, version) =>
     compareVersions(version, latest) > 0 ? version : latest
   );
+  const latestTag = tags.find((tag: unknown) =>
+    typeof tag === "object" && tag !== null && "name" in tag && tag.name === latestVersion
+  ) as { commit?: { sha?: unknown } } | undefined;
+  const commitSha = typeof latestTag?.commit?.sha === "string" &&
+    /^[0-9a-f]{40}$/i.test(latestTag.commit.sha)
+    ? latestTag.commit.sha.toLowerCase()
+    : null;
   const installedVersion = await getInstalledVersion();
   return {
     currentVersion: installedVersion,
     latestVersion,
     updateAvailable: compareVersions(latestVersion, installedVersion) > 0,
-    assetSelected: getUpdateAssetUrl(latestVersion)
+    assetSelected: commitSha
+      ? `https://codeload.github.com/${repositoryOwner}/${repositoryName}/tar.gz/${commitSha}`
+      : getUpdateAssetUrl(latestVersion)
   };
 }
 

@@ -4436,7 +4436,11 @@ $("#password-change-form").addEventListener("submit", async (event) => {
   try {
     await api("/api/v1/account/password", {
       method: "POST",
-      body: JSON.stringify({ password: values.get("password"), confirmPassword: values.get("confirmPassword") })
+      body: JSON.stringify({
+        currentPassword: values.get("currentPassword"),
+        password: values.get("password"),
+        confirmPassword: values.get("confirmPassword")
+      })
     });
     form.reset();
     $("#password-change-error").textContent = "";
