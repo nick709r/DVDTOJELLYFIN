@@ -1,9 +1,11 @@
-import { open, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, open, readFile, rename, unlink } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repository = "nick709r/DVDTOJELLYFIN";
+const [repositoryOwner, repositoryName] = repository.split("/");
 const updateDirectory = process.env.AUTODISC_UPDATE_DIRECTORY ?? "/var/lib/autodisc/updater";
 const updateRequestPath = process.env.AUTODISC_UPDATE_REQUEST_PATH ?? join(updateDirectory, "request");
 const updateStatusPath = process.env.AUTODISC_UPDATE_STATUS_PATH ?? join(updateDirectory, "status");
@@ -111,12 +113,21 @@ export async function checkForUpdate(fetcher: typeof fetch = fetch): Promise<Upd
   const latestVersion = versions.reduce((latest, version) =>
     compareVersions(version, latest) > 0 ? version : latest
   );
+  const latestTag = tags.find((tag: unknown) =>
+    typeof tag === "object" && tag !== null && "name" in tag && tag.name === latestVersion
+  ) as { commit?: { sha?: unknown } } | undefined;
+  const commitSha = typeof latestTag?.commit?.sha === "string" &&
+    /^[0-9a-f]{40}$/i.test(latestTag.commit.sha)
+    ? latestTag.commit.sha.toLowerCase()
+    : null;
   const installedVersion = await getInstalledVersion();
   return {
     currentVersion: installedVersion,
     latestVersion,
     updateAvailable: compareVersions(latestVersion, installedVersion) > 0,
-    assetSelected: getUpdateAssetUrl(latestVersion)
+    assetSelected: commitSha
+      ? `https://codeload.github.com/${repositoryOwner}/${repositoryName}/tar.gz/${commitSha}`
+      : getUpdateAssetUrl(latestVersion)
   };
 }
 
@@ -267,35 +278,32 @@ export async function queueUpdate(version: string): Promise<void> {
     throw error;
   }
 
-  let temporaryPath: string | undefined;
-  let temporaryCreated = false;
   try {
-    temporaryPath = `${updateRequestPath}.${randomUUID()}.tmp`;
-    const request = await open(temporaryPath, "wx", 0o600);
-    temporaryCreated = true;
+    let requestInfo;
+    try {
+      requestInfo = await lstat(updateRequestPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      requestInfo = null;
+    }
+    if (requestInfo && (!requestInfo.isFile() || requestInfo.isSymbolicLink())) {
+      throw new Error("The update request is not a regular file");
+    }
+    const request = requestInfo
+      ? await open(updateRequestPath,
+        fsConstants.O_WRONLY | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+        0o660)
+      : await open(updateRequestPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+        0o660);
     try {
       await request.writeFile(`${version}\n`, "utf8");
       await request.sync();
     } finally {
       await request.close();
     }
-    try {
-      await rename(temporaryPath, updateRequestPath);
-      temporaryCreated = false;
-    } catch (error) {
-      await unlink(temporaryPath).catch((cleanupError: NodeJS.ErrnoException) => {
-        if (cleanupError.code !== "ENOENT") throw cleanupError;
-      });
-      temporaryCreated = false;
-      throw error;
-    }
   } catch (error) {
     pending = false;
-    if (temporaryCreated && temporaryPath) {
-      await unlink(temporaryPath).catch((cleanupError: NodeJS.ErrnoException) => {
-        if (cleanupError.code !== "ENOENT") throw new AggregateError([error, cleanupError], "Could not clean up a failed update request");
-      });
-    }
     throw error;
   }
 }

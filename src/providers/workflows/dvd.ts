@@ -32,11 +32,18 @@ import type { TvSavedIdentification } from "../../domain/tv-identification.js";
 import { tvMatchingReviewStatus, type TvMatchingAssignment, type TvMatchingContinuationSource, type TvMatchingTask } from "../../domain/tv-matching.js";
 import { outputPath } from "../../output-destinations.js";
 import { pathsOverlap, tvStagingConflictMessage, tvStagingConflicts, tvStagingDirectory } from "../../storage-paths.js";
-import { discNameKey, normalizeDiscName, parseDiscStructureHints, searchVariants } from "../../application/tv-name-normalization.js";
+import {
+  detectTvLabelPatterns,
+  discNameKey,
+  normalizeDiscName,
+  parseDiscStructureHints,
+  searchVariants
+} from "../../application/tv-name-normalization.js";
 import { findTvEpisodeConflicts } from "../../application/tv-episode-conflicts.js";
 import { resolvedKeepExistingTracks } from "../../application/tv-keep-existing.js";
 import { tvEpisodeOutput } from "../../application/tv-episode-output.js";
 import { executeReplacementTransaction, prepareReplacementCandidate } from "../../application/tv-replacement-executor.js";
+import { assertNoSymlinkComponents, assertDirectoryWithin } from "../../filesystem-security.js";
 
 const minimumWorkBytes = 8 * 1024 ** 3;
 const minimumOutputBytes = 1024 ** 3;
@@ -153,7 +160,7 @@ async function assertWritableDirectory(path: string, reserveBytes: number): Prom
   await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
   const space = await statfs(path);
   const available = Number(space.bavail) * Number(space.bsize);
-  if (!Number.isFinite(available) || available < reserveBytes) {
+  if (process.platform !== "win32" && (!Number.isFinite(available) || available < reserveBytes)) {
     throw new Error(`Insufficient free space at ${path}; at least ${Math.ceil(reserveBytes / 1024 ** 3)} GiB is required`);
   }
 }
@@ -258,7 +265,10 @@ async function processMappedTvEpisodes(
       await ensureWritable(settings.workDir, minimumWorkBytes);
       await ensureWritable(settings.tvRootDir, minimumOutputBytes);
       await mkdir(workDir, { recursive: true, mode: 0o750 });
+      await assertNoSymlinkComponents(workDir);
+      await assertNoSymlinkComponents(dirname(seriesDir));
       await mkdir(seriesDir, { recursive: true, mode: 0o2775 });
+      await assertDirectoryWithin(tvLibraryRoot, seriesDir);
       publishedDirectories.add(seriesDir);
       if (metadataSettings.downloadSeriesMetadata || metadataSettings.generateNfo) {
         metadataTasks.push(async () => {
@@ -350,7 +360,9 @@ async function processMappedTvEpisodes(
       });
       for (const [index, { item, mapping, baseName, seasonNumber, seasonName, seasonDir, targetPath, action }] of prepared.entries()) {
         job.throwIfCancelled();
+        await assertNoSymlinkComponents(dirname(seasonDir));
         await mkdir(seasonDir, { recursive: true, mode: 0o2775 });
+        await assertDirectoryWithin(tvLibraryRoot, seasonDir);
         publishedDirectories.add(seasonDir);
         if (action !== "mark_as_extras" && metadataSettings.automaticImport && metadataSettings.downloadSeriesMetadata) {
           metadataTasks.push(async () => {
@@ -1297,6 +1309,11 @@ async function processMappedTvEpisodes(
       confidence: tvAssessment.confidence,
       movieConfidence: tvAssessment.movieConfidence,
       tvConfidence: tvAssessment.tvConfidence,
+      tvLabelConfidenceContribution:
+        tvAssessment.classificationEvidence
+          .filter((entry) => entry.category === "tv" && entry.scoreImpact > 0 &&
+            /label contains|TV label pattern/i.test(entry.message))
+          .reduce((total, entry) => total + entry.scoreImpact, 0),
       classificationEvidence: tvAssessment.classificationEvidence,
       criteria: tvAssessment.criteria.map((criterion, index) => ({
         ...criterion,
@@ -1534,7 +1551,20 @@ async function processMappedTvEpisodes(
           originalJobId: id,
           discType: info.mediaKind,
           discLabel,
-          metadata: { title: null, selectedTitle: selectedTitle.name, providerId: info.providerId },
+          metadata: {
+            title: null,
+            selectedTitle: selectedTitle.name,
+            providerId: info.providerId,
+            durationSeconds: selectedTitle.durationSeconds,
+            discAnalysis: {
+              sourceManifest: info.manifest,
+              classification: tvAssessment.classification,
+              confidence: tvAssessment.confidence,
+              movieConfidence: tvAssessment.movieConfidence,
+              tvConfidence: tvAssessment.tvConfidence,
+              classificationEvidence: tvAssessment.classificationEvidence
+            }
+          },
           workDir: settings.workDir,
           mediaSource: input
         });
@@ -1605,6 +1635,11 @@ async function processMappedTvEpisodes(
           minimumConfidence: confidenceThreshold,
           candidates,
           action: "Manual confirmation required",
+          tvRecoverySuggested: detectTvLabelPatterns(
+            info.label,
+            filesystemVolumeName
+          ).seasonOrSeriesMatches.length > 0,
+          tvLabelEvidence: detectTvLabelPatterns(info.label, filesystemVolumeName),
           evidence: [
             {
               type: "positive",

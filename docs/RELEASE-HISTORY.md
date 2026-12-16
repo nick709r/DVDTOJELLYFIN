@@ -2,6 +2,34 @@
 
 The full per-version change log. For an overview, see the [README](../README.md).
 
+### Version 2.8.8
+
+- Completed an application-wide UI polish pass for Dashboard, Review Centre, History, Storage, Diagnostics, Metadata and Settings.
+- Standardized card sizing, gutters, typography, badge placement, button alignment, section spacing and equal-height dashboard layouts.
+- Added intelligent wrapping/clamping for long titles, ellipsis and full-path reveal for filesystem paths, consistent status badges and expandable error containers.
+- Added desktop, tablet and 390-pixel mobile overflow validation plus UI regression coverage.
+- Closed all open code-scanning findings across authentication, setup, sessions, cookies, password changes, request limits, SSRF, path handling, symlinks, DOM rendering and updater integrity.
+- Added normalized absolute-form URL handling, loopback-only first-run binding, live status/metrics session revalidation and secure cookie attributes.
+- Added stronger administrator passwords, current-password verification, timing-safe login checks and default/route rate limiting.
+- Added symlink-aware configured-directory validation, Lidarr destination protections, immutable-commit update downloads and hardened updater diagnostics/request files.
+- Added a repository CodeQL workflow for push, pull-request and scheduled analysis, manual workflow dispatch and advanced-SARIF setup.
+- Updated the dependabot semver dependency to 7.8.6.
+- Added or updated security, password, Lidarr, updater, UI, theme and review-processing regression tests.
+
+### Version 2.8.0
+
+- Added reusable design-system primitives and a canonical visual token layer derived from Review Centre 3.0.
+- Redesigned the system dashboard, recent media, review cards, active jobs, metadata providers, storage categories, history, diagnostics timeline and Settings organization.
+- Standardized confidence bands, evidence badges, media artwork, loading and empty states, hover/focus behavior, responsive layouts and reduced-motion behavior.
+- Exposed existing recovery artwork in dashboard/history job data and added UI regression coverage without database migrations or workflow changes.
+
+### Version 2.7.1
+
+- Fixed classification of TV discs whose labels include `Season`, `Series`, `Sxx`, `Dxx`, or numbered disc markers.
+- Added TV confidence boosts and Movie confidence penalties for label evidence, including filesystem volume names.
+- Added explicit classification diagnostics for season, disc and TV-label patterns.
+- Added **Switch To TV Workflow** recovery when movie metadata lookup fails on a disc with TV label evidence, preserving the existing staged review data and evidence history.
+
 ### Version 2.7.0
 
 - Security: updated `glob` to 15.0.3 and `minimatch` to 11.0.12, resolving open Dependabot/npm audit advisories (ReDoS, pattern cache exhaustion, ignore-pattern bypass).

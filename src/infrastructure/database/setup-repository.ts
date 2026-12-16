@@ -51,9 +51,11 @@ export class SqliteSetupRepository implements SetupRepository {
       SELECT admin_password_salt, admin_password_hash FROM setup_state
       WHERE id = 1 AND setup_complete = 1 AND admin_username = ?
     `).get(username) as { admin_password_salt: string; admin_password_hash: string } | undefined;
-    if (!row) return false;
-    const candidate = scryptSync(password, Buffer.from(row.admin_password_salt, "hex"), 64);
-    const expected = Buffer.from(row.admin_password_hash, "hex");
+    const dummySalt = "00000000000000000000000000000000";
+    const dummyHash = scryptSync("__autodisc_dummy_password__", Buffer.from(dummySalt, "hex"), 64);
+    const salt = row ? Buffer.from(row.admin_password_salt, "hex") : Buffer.from(dummySalt, "hex");
+    const candidate = scryptSync(password, salt, 64);
+    const expected = row ? Buffer.from(row.admin_password_hash, "hex") : dummyHash;
     return candidate.length === expected.length && timingSafeEqual(candidate, expected);
   }
 }

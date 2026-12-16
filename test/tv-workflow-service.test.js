@@ -13,6 +13,7 @@ import {
   tvWorkflowPolicy
 } from "../dist/application/tv-workflow-service.js";
 import { TvReviewService } from "../dist/application/tv-review-service.js";
+import { fingerprintDisc } from "../dist/domain/disc-fingerprint.js";
 import { defaultSettings } from "../dist/infrastructure/database/default-settings.js";
 import { migrateDatabase } from "../dist/infrastructure/database/migrations.js";
 import { createSqliteRepositories } from "../dist/infrastructure/database/repositories.js";
@@ -467,8 +468,8 @@ test("two consistent episode-length titles remain review-only without TV structu
   const assessment = assessTvDisc(source);
 
   assert.equal(assessment.classification, "review");
-  assert.equal(assessment.confidence, 0.35);
-  assert.equal(assessment.tvConfidence, 0.35);
+  assert.equal(assessment.confidence, 0.5);
+  assert.equal(assessment.tvConfidence, 0.5);
   assert.equal(assessment.movieConfidence, 0);
   assert.deepEqual(assessment.criteria.map(({ id, passed }) => [id, passed]), [
     ["explicit-series-label", false],
@@ -505,7 +506,7 @@ test("two consistent episode-length titles remain review-only without TV structu
     }
   };
   assert.equal(assessTvDisc(sourceWithLongTitle).classification, "movie");
-  assert.equal(assessTvDisc(sourceWithLongTitle).movieConfidence, 1);
+  assert.equal(assessTvDisc(sourceWithLongTitle).movieConfidence, 0.9);
   assert.ok(assessTvDisc(sourceWithLongTitle).reasons.includes(
     "At least one title exceeds the configured maximum episode runtime"
   ));
@@ -621,7 +622,7 @@ test("completed TV disc history is positive pre-lookup classification evidence",
   const assessment = assessTvDisc(source, { hasCompletedTvHistory: true });
 
   assert.equal(assessment.classification, "tv");
-  assert.equal(assessment.tvConfidence, 0.75);
+  assert.equal(assessment.tvConfidence, 0.9);
   assert.ok(assessment.classificationEvidence.some((entry) =>
     entry.category === "tv" && entry.message.includes("Completed TV disc history")
   ));
@@ -688,6 +689,195 @@ test("TV prefilter retains its explainable classification for episode-length dis
   });
   assert.equal(assessment.classification, "tv");
   assert.deepEqual(assessment.criteria.map(({ passed }) => passed), [true, true, false, true, true]);
+});
+
+test("season, series, and numbered disc labels override feature-film heuristics", () => {
+  const cases = [
+    ["Wahlburgers Season 1 Disc 1", "Season 1", "Disc 1"],
+    ["Family Guy Season 3 Disc 2", "Season 3", "Disc 2"],
+    ["Top Gear Series 14 Disc 1", "Series 14", "Disc 1"],
+    ["Friends Season 5 Disc 3", "Season 5", "Disc 3"],
+    ["Friends S05 D03", "S05", "D03"],
+    ["Example Show Sxx Dxx", "Sxx", "Dxx"]
+  ];
+
+  for (const [label, seasonMarker, discMarker] of cases) {
+    const assessment = assessTvDisc(discOf(label, [["Feature-length title", 95]]));
+    assert.equal(assessment.classification, "tv", label);
+    assert.ok(assessment.tvConfidence > assessment.movieConfidence, label);
+    assert.ok(assessment.classificationEvidence.some((entry) =>
+      entry.category === "tv" && entry.message === `Disc label contains ${seasonMarker}`), label);
+    assert.ok(assessment.classificationEvidence.some((entry) =>
+      entry.category === "tv" && entry.message === `Disc label contains ${discMarker}`), label);
+    assert.ok(assessment.classificationEvidence.some((entry) =>
+      entry.category === "tv" && entry.message === "TV label pattern detected"), label);
+  }
+});
+
+test("filesystem volume names provide the same strong TV evidence as disc labels", () => {
+  const source = discOf("DVD_VIDEO", [["Feature-length title", 95]]);
+  source.manifest = {
+    ...source.manifest,
+    attributes: { filesystemVolumeName: "Wahlburgers Season 1 Disc 1" }
+  };
+  const assessment = assessTvDisc(source);
+
+  assert.equal(assessment.classification, "tv");
+  assert.ok(assessment.tvConfidence > assessment.movieConfidence);
+  assert.ok(assessment.classificationEvidence.some((entry) =>
+    entry.message === "Filesystem volume name contains Season 1"));
+});
+
+test("Wahlburgers routes to TV review without attempting movie identification", async () => {
+  const source = {
+    provider: {},
+    candidate: {
+      providerId: "source.video-dvd.makemkv",
+      sourceId: "drive-1",
+      mediaKind: "dvd",
+      label: "Wahlburgers Season 1 Disc 1",
+      manifest: {
+        mediaKind: "dvd",
+        items: [{ id: "1", kind: "title", title: "Title 1", durationSeconds: 5700 }]
+      }
+    }
+  };
+  const fingerprint = fingerprintDisc(source.candidate);
+  const context = { id: "wahlburgers-job", throwIfCancelled() {} };
+  const calls = [];
+  let movieLookups = 0;
+  const workflow = new DvdWorkflow({
+    hasCompletedTvHistory: () => false,
+    prepare: async () => {
+      throw new Error("Existing TV review should be selected before analysis");
+    }
+  });
+  const jobs = {
+    getSettings: () => ({ tvDetectionEnabled: true, workDir: "C:\\tmp", moviesDir: "C:\\movies" }),
+    lastDiscFingerprint: () => null,
+    begin: () => context,
+    recordDiscDetection: () => detectedRecovery(fingerprint, "dvd", "tv_series"),
+    listDiscRecoveries: () => [],
+    listTvMatchingTasks: () => [{
+      jobId: "existing-tv-task",
+      fingerprint,
+      stagingPath: "C:\\tv-staging\\existing-tv-task"
+    }],
+    getTvMatchingTask: () => undefined,
+    record: (...args) => calls.push(["record", ...args]),
+    update: (...args) => calls.push(["update", ...args]),
+    holdForReview: (...args) => calls.push(["review", ...args]),
+    warn: (...args) => calls.push(["warn", ...args])
+  };
+
+  const result = await workflow.process({
+    source,
+    sources: {
+      acquire: async () => {
+        throw new Error("An existing TV review must not trigger movie acquisition");
+      }
+    },
+    jobs,
+    metadata: {
+      resolve: async () => {
+        movieLookups += 1;
+        throw new Error("Movie identification must not run for TV labels");
+      }
+    },
+    signal: new AbortController().signal,
+    devicePath: "/dev/sr0"
+  });
+
+  assert.equal(result, true);
+  assert.equal(movieLookups, 0);
+  const classificationEvent = calls.find(([name, , stage]) =>
+    name === "record" && stage === "tv-classification");
+  const classification = JSON.parse(classificationEvent[4]);
+  assert.equal(classification.decision, "tv");
+  assert.equal(classification.finalMediaType, "tv_series");
+  assert.ok(classification.tvConfidence > classification.movieConfidence);
+  assert.ok(classification.classificationEvidence.some((entry) =>
+    entry.message === "Disc label contains Season 1"));
+  assert.ok(calls.some(([name, , message]) =>
+    name === "review" && /already has staged TV content/.test(String(message))));
+});
+
+test("failed movie lookup offers TV recovery with the TV evidence attached", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "autodisc-tv-recovery-"));
+  const sourcePath = path.join(root, "source.mkv");
+  await writeFile(sourcePath, Buffer.alloc(2048, 4));
+  const source = {
+    provider: {},
+    candidate: {
+      providerId: "source.video-dvd.makemkv",
+      sourceId: "drive-1",
+      mediaKind: "dvd",
+      label: "Wahlburgers Season 1 Disc 1",
+      manifest: {
+        mediaKind: "dvd",
+        items: [{ id: "1", kind: "title", title: "Title 1", durationSeconds: 5700 }]
+      }
+    }
+  };
+  const fingerprint = fingerprintDisc(source.candidate);
+  const calls = [];
+  const jobs = {
+    getSettings: () => ({
+      tvDetectionEnabled: true,
+      workDir: path.join(root, "work"),
+      moviesDir: path.join(root, "movies"),
+      format: "mkv",
+      movieIdentificationMinimumConfidence: 0.8
+    }),
+    lastDiscFingerprint: () => null,
+    begin: () => ({ id: "movie-override-job", throwIfCancelled() {} }),
+    recordDiscDetection: () => ({
+      ...detectedRecovery(fingerprint, "dvd", "movie"),
+      mediaTypeOverridden: true,
+      finalMediaType: "movie"
+    }),
+    listDiscRecoveries: () => [],
+    listTvMatchingTasks: () => [],
+    record: (...args) => calls.push(["record", ...args]),
+    update: (...args) => calls.push(["update", ...args]),
+    step: (...args) => calls.push(["step", ...args]),
+    holdForMovieIdentificationReview: (...args) => calls.push(["movie-review", ...args]),
+    wasJobCancelled: () => false
+  };
+  let movieLookups = 0;
+  const workflow = new DvdWorkflow(undefined, undefined, undefined, async () => {});
+
+  try {
+    const result = await workflow.process({
+      source,
+      sources: {
+        acquire: async () => ({
+          source: {},
+          artifacts: [{ id: "video-1", kind: "video", path: sourcePath }]
+        })
+      },
+      jobs,
+      metadata: {
+        resolve: async () => {
+          movieLookups += 1;
+          return { selected: undefined, candidates: [], providerFailures: [] };
+        }
+      },
+      signal: new AbortController().signal,
+      devicePath: "/dev/sr0"
+    });
+
+    assert.equal(result, true);
+    assert.ok(movieLookups > 0);
+    const review = calls.find(([name]) => name === "movie-review");
+    assert.ok(review);
+    const evidence = review[3];
+    assert.equal(evidence.tvRecoverySuggested, true);
+    assert.equal(evidence.tvLabelEvidence.seasonOrSeriesMatches[0].text, "Season 1");
+    assert.equal(evidence.tvLabelEvidence.discMatches[0].text, "Disc 1");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("manual TV recovery maps and publishes each selected disc track", async () => {
@@ -809,7 +999,7 @@ test("unlabeled two-episode DVD remains a TV review candidate", () => {
     }
   });
   assert.equal(assessment.classification, "review");
-  assert.equal(assessment.confidence, 0.35);
+  assert.equal(assessment.confidence, 0.5);
   assert.deepEqual(assessment.criteria.map(({ passed }) => passed), [false, true, false, true, true]);
 });
 
@@ -1171,4 +1361,3 @@ test("a completed season never advances to the next season from history", async 
   assert.notEqual(result.identification.identificationSource.disc, "Sequencing history");
   assert.ok(history.requested.every((season) => season === 1), "no other season is consulted");
 });
-

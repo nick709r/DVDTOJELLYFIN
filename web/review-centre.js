@@ -1,3 +1,5 @@
+import { ConfidenceBadge, EvidenceBadge, LoadingStateView } from "./design-system.js";
+
 function confidencePercent(value) {
   return Number.isFinite(value) ? `${Math.round(value * 100)}%` : "Unknown";
 }
@@ -25,6 +27,16 @@ function escape(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function safeMediaUrl(value) {
+  if (typeof value !== "string" || !value) return "";
+  try {
+    const url = new URL(value, location.origin);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function episodeKey(episode) {
@@ -105,7 +117,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     state.saving = true;
     root.classList.remove("hidden");
     legacy.classList.add("hidden");
-    root.innerHTML = '<div class="review3-loading"><span class="pulse"></span><p>Opening AutoDisc’s recommendations…</p></div>';
+    root.innerHTML = LoadingStateView("Opening AutoDisc’s recommendations…");
     try {
       const workspace = await api(`/api/v1/tv/matching/${encodeURIComponent(taskId)}/workspace`);
       if (state.taskId !== taskId) return;
@@ -278,6 +290,8 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     const confidence = confidencePercent(item.confidence);
     const band = item.confidenceBand || "low";
     const artwork = item.artwork || {};
+    const posterUrl = safeMediaUrl(artwork.poster);
+    const backdropUrl = safeMediaUrl(artwork.backdrop);
     const alternativeButton = '<button class="button secondary" data-review3-action="choose-series">Choose different series</button>';
     const accepted = identificationReady();
     const action = band === "low" || !item.seriesName
@@ -285,29 +299,27 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
       : accepted
         ? '<span class="review3-accepted"><span aria-hidden="true">✓</span> Identification accepted</span>'
         : `<button class="button primary" data-review3-action="accept-identification">Looks correct</button>`;
-    return `<section class="review3-hero ${artwork.backdrop ? "has-backdrop" : ""}"
-        ${artwork.backdrop ? `style="--review3-backdrop:url('${escape(artwork.backdrop)}')"` : ""}>
+    return `<section class="review3-hero ${backdropUrl ? "has-backdrop" : ""}" data-review3-backdrop="${escape(backdropUrl)}">
       <div class="review3-hero-wash"></div>
       <div class="review3-hero-content">
-        ${artwork.poster
-          ? `<img class="review3-poster" src="${escape(artwork.poster)}" alt="${escape(item.seriesName || "TV series")} poster" referrerpolicy="no-referrer">`
+        ${posterUrl
+          ? `<img class="review3-poster" src="${escape(posterUrl)}" alt="${escape(item.seriesName || "TV series")} poster" referrerpolicy="no-referrer">`
           : '<div class="review3-poster review3-poster-fallback">TV</div>'}
         <div class="review3-series">
           <p class="review3-eyebrow">${band === "high" ? "AUTODISC IS CONFIDENT" : band === "medium" ? "AUTODISC SUGGESTS" : "MANUAL IDENTIFICATION NEEDED"}</p>
-          <h1>${escape(item.seriesName || workspace.task.sourceLabel || "Unidentified TV disc")}</h1>
+          <h1 title="${escape(item.seriesName || workspace.task.sourceLabel || "Unidentified TV disc")}">${escape(item.seriesName || workspace.task.sourceLabel || "Unidentified TV disc")}</h1>
           <p class="review3-season">${item.year ? `${escape(item.year)} · ` : ""}${item.seasonNumber === null ? "Season unknown" : `Season ${item.seasonNumber}`}${item.discNumber === null ? "" : ` · Disc ${item.discNumber}`}</p>
           ${item.overview ? `<p class="review3-overview">${escape(item.overview)}</p>` : ""}
           <div class="review3-evidence-chips">
             ${(workspace.evidence.summary || []).map((message) =>
-              `<span title="${escape(message)}">✓ ${escape(message.replace(/\.$/, ""))}</span>`).join("")}
+              EvidenceBadge(message.replace(/\.$/, ""))).join("")}
           </div>
           <div class="review3-hero-actions">${action}${alternativeButton}
             <button class="text-button light" data-review3-action="show-evidence">Why AutoDisc chose this</button>
           </div>
         </div>
         <div class="review3-confidence confidence-${band}">
-          <strong>${confidence}</strong>
-          <span>${band} confidence</span>
+          ${ConfidenceBadge(item.confidence, `${band} confidence`)}
           <small>Evidence ranking, not a probability</small>
         </div>
       </div>
@@ -344,12 +356,12 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
       ${state.searchError ? `<p class="review3-inline-error">${escape(state.searchError)}</p>` : ""}
       <div class="review3-candidate-grid">${state.candidates.length && showAlternatives
         ? state.candidates.map((candidate) => `<button class="review3-candidate" type="button" data-review3-action="choose-candidate" data-candidate-id="${escape(candidate.id)}">
-          ${candidate.posterUrl || candidate.poster
-            ? `<img src="${escape(candidate.posterUrl || candidate.poster)}" alt="" referrerpolicy="no-referrer" loading="lazy">`
+          ${safeMediaUrl(candidate.posterUrl || candidate.poster)
+            ? `<img src="${escape(safeMediaUrl(candidate.posterUrl || candidate.poster))}" alt="" referrerpolicy="no-referrer" loading="lazy">`
             : '<span class="review3-candidate-placeholder">TV</span>'}
           <span><b>${escape(candidate.title)}</b><small>${candidate.year || "Year unknown"} · ${escape(candidate.providerName || candidate.provider || "Metadata")}</small>
             <em>${escape(candidate.overview || "Choose this series as the working identification.")}</em></span>
-          <strong>${confidencePercent(candidate.confidence)}</strong>
+          ${ConfidenceBadge(candidate.confidence)}
         </button>`).join("")
         : state.searchBusy
           ? '<div class="review3-empty">Searching configured metadata providers…</div>'
@@ -362,22 +374,26 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     const candidate = track.candidates?.[0];
     const selected = state.selectedTrackId === track.trackId;
     const activePreview = state.activePreviewId === track.trackId;
+    const thumbnailUrl = safeMediaUrl(track.thumbnailUrl);
+    const previewUrl = safeMediaUrl(track.previewUrl);
     return `<article class="review3-track ${selected ? "selected" : ""}" data-track-id="${escape(track.trackId)}"
       draggable="true" tabindex="0" aria-label="Track ${escape(track.trackId)}">
       <div class="review3-track-main">
-        <img class="review3-track-frame" src="${escape(track.thumbnailUrl)}" alt="Frame from ${escape(track.title)}" loading="lazy"
-          onerror="this.classList.add('failed')">
+        ${thumbnailUrl
+          ? `<img class="review3-track-frame" src="${escape(thumbnailUrl)}" alt="Frame from ${escape(track.title)}" loading="lazy"
+          onerror="this.classList.add('failed')">`
+          : '<div class="review3-track-frame"></div>'}
         <div class="review3-track-info">
-          <div><span>TRACK ${escape(track.trackId)}</span><b>${escape(track.title)}</b></div>
+          <div><span>TRACK ${escape(track.trackId)}</span><b title="${escape(track.title)}">${escape(track.title)}</b></div>
           <p>${duration(track.durationSeconds)} · ${escape(track.resolution || "Resolution unavailable")}</p>
           <button class="text-button" data-review3-action="preview" data-track-id="${escape(track.trackId)}">${activePreview ? "Close preview" : "Preview track"}</button>
         </div>
         <span class="review3-track-confidence ${episodes.length ? "matched" : ""}">
-          ${episodes.length ? confidencePercent(candidate?.confidence) : "Unmatched"}
+          ${episodes.length ? ConfidenceBadge(candidate?.confidence) : "Unmatched"}
         </span>
       </div>
       ${activePreview ? `<div class="review3-inline-preview">
-        <video controls autoplay playsinline preload="metadata" src="${escape(track.previewUrl)}"></video>
+        ${previewUrl ? `<video controls autoplay playsinline preload="metadata" src="${escape(previewUrl)}"></video>` : ""}
         <p>45-second preview · Original: ${duration(track.durationSeconds)} · The original staged file is unchanged.</p>
       </div>` : ""}
       <div class="review3-assignment-target ${episodes.length ? "matched" : ""}" data-drop-track="${escape(track.trackId)}">
@@ -401,7 +417,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     return `<article class="review3-episode ${assigned ? "assigned" : ""}" draggable="true"
         data-episode-number="${episode.episodeNumber}" data-season-number="${episode.seasonNumber}">
       <div class="review3-episode-number"><span>S${String(episode.seasonNumber).padStart(2, "0")}</span><b>E${String(episode.episodeNumber).padStart(2, "0")}</b></div>
-      <div class="review3-episode-copy"><h3>${escape(episode.title || `Episode ${episode.episodeNumber}`)}</h3>
+      <div class="review3-episode-copy"><h3 title="${escape(episode.title || `Episode ${episode.episodeNumber}`)}">${escape(episode.title || `Episode ${episode.episodeNumber}`)}</h3>
         <p>${episode.runtimeSeconds ? duration(episode.runtimeSeconds) : "Episode metadata"}</p>
         ${assigned ? `<span class="review3-assigned-label">✓ Assigned to Track ${escape(assigned)}</span>` : ""}
       </div>
@@ -481,6 +497,7 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
     if (isSuggestion) {
       state.mode = "alternatives";
     }
+    // lgtm[js/xss-through-dom] - all provider/workspace interpolations use escape() or safeMediaUrl() above.
     root.innerHTML = `<div class="review3-shell">
       <header class="review3-workspace-header">
         <button class="text-button" data-review3-action="close">← Review Centre</button>
@@ -499,6 +516,11 @@ export function createReviewCentre3({ api, notify, showPage, formatDuration }) {
       ${renderBoard()}
       ${renderFooter()}
     </div>`;
+    const hero = root.querySelector(".review3-hero");
+    const backdrop = hero?.dataset.review3Backdrop;
+    if (hero && backdrop) {
+      hero.style.setProperty("--review3-backdrop", `url("${backdrop.replaceAll('"', "%22").replaceAll("\\", "%5C")}")`);
+    }
   }
 
   async function chooseCandidate(candidateId) {

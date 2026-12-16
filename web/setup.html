@@ -17,13 +17,13 @@
       <form id="setup-form">
         <section id="setup-account-step">
           <label>Username<input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]{3,32}" autocomplete="username" required></label>
-          <label>Password          <input name="password" type="password" minlength="4" maxlength="256" autocomplete="new-password" required></label>
-                    <p class="hint">Use at least 4 characters. No numbers or symbols required.</p>
+          <label>Password          <input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required></label>
+                    <p class="hint">Use 12 to 256 characters with at least 3 character types: lowercase, uppercase, numbers, symbols.</p>
           <button id="setup-continue" type="button">Continue</button>
         </section>
         <section id="setup-confirm-step" hidden>
           <p class="hint">Confirm the administrator password to save your account and complete setup.</p>
-          <label>Confirm password<input name="confirmPassword" type="password" minlength="4" maxlength="256" autocomplete="new-password"></label>
+          <label>Confirm password<input name="confirmPassword" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
           <button id="setup-back" class="secondary" type="button">Back</button>
           <button id="setup-submit" type="submit">Save credentials</button>
         </section>

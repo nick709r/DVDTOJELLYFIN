@@ -4,6 +4,48 @@ export interface DiscStructureHints {
   discCount?: number;
 }
 
+export interface TvLabelPatternMatch {
+  text: string;
+  source: "disc label" | "filesystem volume name";
+}
+
+export interface TvLabelPatternEvidence {
+  seasonOrSeriesMatches: TvLabelPatternMatch[];
+  discMatches: TvLabelPatternMatch[];
+  detected: boolean;
+}
+
+const seasonOrSeriesLabelPattern =
+  /\b(?:season|series)[\s._-]*(?:\d+|x+)\b|\bs(?:\d{1,3}|x{1,3})\b/gi;
+const discLabelPattern = /\b(?:disc|disk|d)[\s._-]*(?:\d+|x+)\b/gi;
+
+export function detectTvLabelPatterns(
+  discLabel: string | null | undefined,
+  filesystemVolumeName?: string | null
+): TvLabelPatternEvidence {
+  const labels: Array<{ text: string; source: TvLabelPatternMatch["source"] }> = [
+    { text: discLabel ?? "", source: "disc label" },
+    { text: filesystemVolumeName ?? "", source: "filesystem volume name" }
+  ];
+  const matches = (pattern: RegExp): TvLabelPatternMatch[] => {
+    const found = new Map<string, TvLabelPatternMatch>();
+    for (const label of labels) {
+      for (const match of label.text.matchAll(pattern)) {
+        const text = match[0].replace(/[\s._-]+/g, " ").trim();
+        found.set(`${label.source}:${text.toLocaleLowerCase()}`, { text, source: label.source });
+      }
+    }
+    return [...found.values()];
+  };
+  const seasonOrSeriesMatches = matches(seasonOrSeriesLabelPattern);
+  const discMatches = matches(discLabelPattern);
+  return {
+    seasonOrSeriesMatches,
+    discMatches,
+    detected: seasonOrSeriesMatches.length > 0 || discMatches.length > 0
+  };
+}
+
 export interface NormalizedDiscName {
   raw: string;
   normalized: string;

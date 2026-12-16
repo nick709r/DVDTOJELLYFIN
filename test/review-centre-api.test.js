@@ -15,13 +15,13 @@ test("Review Centre workspace exposes intelligence without changing engine polic
     const setup = await app.inject({
       method: "POST",
       url: "/api/v1/setup",
-      payload: { username: "admin", password: "password", confirmPassword: "password" }
+      payload: { username: "admin", password: "ReviewPassword123!", confirmPassword: "ReviewPassword123!" }
     });
     assert.equal(setup.statusCode, 201);
     const login = await app.inject({
       method: "POST",
       url: "/api/v1/login",
-      payload: { username: "admin", password: "password" }
+      payload: { username: "admin", password: "ReviewPassword123!" }
     });
     const cookie = login.headers["set-cookie"].split(";")[0];
 
@@ -165,7 +165,20 @@ test("Review Centre workspace exposes intelligence without changing engine polic
       resumeStage: "metadata",
       metadata: {
         title: "Family Guy",
-        movieIdentificationRequiresConfirmation: true
+        movieIdentificationRequiresConfirmation: true,
+        sourceLabel: "Family Guy Season 3 Disc 2",
+        discAnalysis: {
+          sourceManifest: { mediaKind: "dvd", items: [{ id: "1", kind: "title", durationSeconds: 1320 }] },
+          runtimeAnalysis: { durationSeconds: 1320 }
+        },
+        movieIdentificationEvidence: {
+          tvRecoverySuggested: true,
+          tvLabelEvidence: {
+            seasonOrSeriesMatches: [{ text: "Season 3", source: "disc label" }],
+            discMatches: [{ text: "Disc 2", source: "disc label" }],
+            detected: true
+          }
+        }
       }
     });
     repositories.reviewJobs.update(reviewJobId, { status: "pending" });
@@ -178,6 +191,9 @@ test("Review Centre workspace exposes intelligence without changing engine polic
     assert.equal(reclassified.json().task.jobId, movieJobId);
     assert.equal(reclassified.json().task.status, "awaiting-identification");
     assert.equal(reclassified.json().task.files["1"], path.join("media", "input.mkv"));
+    assert.equal(reclassified.json().task.diagnostics.preservedReview.metadata.discAnalysis.runtimeAnalysis.durationSeconds, 1320);
+    assert.equal(reclassified.json().task.diagnostics.preservedReview.metadata.movieIdentificationEvidence.tvRecoverySuggested, true);
+    assert.equal(reclassified.json().task.diagnostics.preservedReview.preservedDirectories.media, path.join(reviewStorage, "media"));
     assert.equal(repositories.reviewJobs.get(reviewJobId).status, "dismissed");
     assert.equal(repositories.discRecovery.get("movie-fingerprint").finalMediaType, "tv_series");
   } finally {

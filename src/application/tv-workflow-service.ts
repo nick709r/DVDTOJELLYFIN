@@ -5,7 +5,12 @@ import { tvItemSignature } from "./tv-analysis-engine.js";
 import type { MetadataCandidate, MetadataResult } from "../domain/metadata.js";
 import type { MediaManifestItem } from "../domain/media.js";
 import type { TvValidationService } from "./tv-validation-service.js";
-import { normalizeDiscName, parseDiscStructureHints, searchVariants } from "./tv-name-normalization.js";
+import {
+  detectTvLabelPatterns,
+  normalizeDiscName,
+  parseDiscStructureHints,
+  searchVariants
+} from "./tv-name-normalization.js";
 import type {
   TvIdentificationDiagnostics,
   TvIdentificationNameSource,
@@ -35,7 +40,7 @@ import type {
   TvProviderDiscEpisode
 } from "../domain/television.js";
 
-const seriesLabelPattern = /\b(?:season|series|episodes?)\b|\bseason[\s._-]*\d+|\bs\d{1,2}(?:[\s._-]*d\d{1,2})?\b/i;
+const seriesLabelPattern = /\b(?:season|series|episodes?)\b|\bseason[\s._-]*\d+|\bs(?:\d{1,3}|x{1,3})(?:[\s._-]*d(?:\d{1,3}|x+))?\b/i;
 const nonEpisodeTitlePattern = /\b(?:bonus|extra|featurette|behind the scenes|trailer|deleted scene|interview|making of|gallery|commentary)\b/i;
 
 export const tvWorkflowPolicy = {
@@ -304,7 +309,14 @@ export function assessTvDisc(
     !nonEpisodeTitlePattern.test(item.title ?? "") &&
     !(hasFeature && isExtra(item))
   ).sort((left, right) => (left.durationSeconds ?? 0) - (right.durationSeconds ?? 0));
-  const hasSeasonOrSeriesLabel = seriesLabelPattern.test(source.label);
+  const filesystemVolumeName = typeof source.manifest.attributes?.filesystemVolumeName === "string"
+    ? source.manifest.attributes.filesystemVolumeName
+    : undefined;
+  const labelEvidence = detectTvLabelPatterns(source.label, filesystemVolumeName);
+  const hasSeasonOrSeriesLabel = labelEvidence.seasonOrSeriesMatches.length > 0 ||
+    [source.label, filesystemVolumeName].some((label) =>
+      typeof label === "string" && seriesLabelPattern.test(label));
+  const hasDiscLabel = labelEvidence.discMatches.length > 0;
   const shortestEpisodeRuntime = titleItems[0]?.durationSeconds ?? 0;
   const longestEpisodeRuntime = titleItems.at(-1)?.durationSeconds ?? 0;
   const hasTwoEpisodeTitles = titleItems.length >= 2;
@@ -353,16 +365,22 @@ export function assessTvDisc(
   ];
 
   const weights = [0.55, 0.2, 0.1, 0.1, 0.05];
-  const confidence = Number(criteria.reduce(
+  const discLabelImpact = hasDiscLabel ? 0.15 : 0;
+  const confidence = Number((criteria.reduce(
     (score, criterion, index) => score + (criterion.passed ? weights[index] ?? 0 : 0),
     0
-  ).toFixed(2));
+  ) + discLabelImpact).toFixed(2));
   const tvConfidence = Number(Math.min(1,
     confidence + (context.hasCompletedTvHistory ? 0.4 : 0)
   ).toFixed(2));
-  const movieConfidence = Number(movieSignals.reduce(
+  const rawMovieConfidence = movieSignals.reduce(
     (score, signal) => score + (signal.passed ? signal.weight : 0),
     0
+  );
+  const seasonMoviePenalty = hasSeasonOrSeriesLabel ? 0.5 : 0;
+  const discMoviePenalty = hasDiscLabel ? 0.1 : 0;
+  const movieConfidence = Number(Math.max(0,
+    rawMovieConfidence - seasonMoviePenalty - discMoviePenalty
   ).toFixed(2));
   const confirmedTv = hasSeasonOrSeriesLabel || context.hasCompletedTvHistory ||
     (hasThreeEpisodeTitles && runtimesAreConsistent && noFeatureLengthTitle);
@@ -386,10 +404,35 @@ export function assessTvDisc(
       message: "Feature film override",
       scoreImpact: 0
     }] : []),
+    ...labelEvidence.seasonOrSeriesMatches.map((match) => ({
+      category: "tv" as const,
+      message: `${match.source === "disc label" ? "Disc label" : "Filesystem volume name"} contains ${match.text}`,
+      scoreImpact: 0
+    })),
+    ...labelEvidence.discMatches.map((match) => ({
+      category: "tv" as const,
+      message: `${match.source === "disc label" ? "Disc label" : "Filesystem volume name"} contains ${match.text}`,
+      scoreImpact: discLabelImpact
+    })),
+    ...(labelEvidence.detected ? [{
+      category: "tv" as const,
+      message: `TV label pattern detected`,
+      scoreImpact: 0
+    }] : []),
     ...criteria.flatMap((criterion, index) => criterion.passed ? [{
       category: "tv" as const,
       message: criterion.explanation,
       scoreImpact: weights[index] ?? 0
+    }] : []),
+    ...(seasonMoviePenalty > 0 ? [{
+      category: "movie" as const,
+      message: "Season or series label reduces movie confidence",
+      scoreImpact: -seasonMoviePenalty
+    }] : []),
+    ...(discMoviePenalty > 0 ? [{
+      category: "movie" as const,
+      message: "Numbered disc label reduces movie confidence",
+      scoreImpact: -discMoviePenalty
     }] : []),
     ...(context.hasCompletedTvHistory ? [{
       category: "tv" as const,

@@ -163,7 +163,10 @@ fi
 install -d -o root -g root -m 0755 /opt/autodisc
 install -d -o autodisc -g autodisc -m 0750 /var/lib/autodisc /var/cache/autodisc /var/cache/autodisc/lidarr-import
 install -d -o autodisc -g autodisc -m 0700 /var/lib/autodisc/.MakeMKV
-install -d -o root -g autodisc -m 1770 /var/lib/autodisc/updater
+install -d -o root -g autodisc -m 0750 /var/lib/autodisc/updater
+touch /var/lib/autodisc/updater/request
+chown root:autodisc /var/lib/autodisc/updater/request
+chmod 0660 /var/lib/autodisc/updater/request
 cp "$ROOT/package.json" "$ROOT/package-lock.json" "$ROOT/tsconfig.json" /opt/autodisc/
 cp "$ROOT/README.md" "$ROOT/AUTODISC-ARCHITECTURE.md" /opt/autodisc/
 rm -rf /opt/autodisc/src /opt/autodisc/web /opt/autodisc/scripts

@@ -1,4 +1,17 @@
 import { createReviewCentre3 } from "./review-centre.js";
+import {
+  ConfidenceBadge,
+  EmptyStateView,
+  ErrorNotice,
+  EvidenceBadge,
+  JobCard,
+  MetricsCard,
+  PathDisplay,
+  ProviderCard,
+  ReviewCard,
+  StatusCard,
+  TimelineCard
+} from "./design-system.js";
 
 const $ = (selector) => document.querySelector(selector);
 const state = { page: "dashboard", statsRange: "7d", metricsStream: null, statusStream: null, manualMusicMetadata: null, currentActiveJob: null, currentRuntimeStatus: "idle", statusEventVersion: 0, diagnosticsJobId: "", diagnosticsRefreshTimer: null, dashboardAttentionTimer: null, dashboardRequestId: 0, dashboardAttentionRequestId: 0, diagnosticsRequestId: 0, tvReviewsRequestId: 0, reviewCentreRequestId: 0, reviewJobsRequestId: 0, tvAnalysisRequestId: 0, tvMatchingRequestId: 0, chartRequestId: 0, storageManagerRequestId: 0, storageDashboardLastLoadedAt: 0, outputDestinations: null, legacyOutputPaths: {}, directoryPickerTarget: null, tvDeleteJobId: null, reviewDeletionTarget: null, orphanCleanupReport: null, storageCleanupCategory: null };
@@ -25,6 +38,38 @@ function notify(message, isError = false) {
   box.classList.toggle("warning", isError);
   box.classList.toggle("notice", !isError);
   if (message && !isError) setTimeout(() => box.classList.add("hidden"), 5000);
+}
+
+function renderDashboardHero(data) {
+  const page = $("#page-dashboard");
+  let hero = page.querySelector(".ad-dashboard-hero");
+  if (!hero) {
+    hero = document.createElement("section");
+    hero.className = "ad-dashboard-hero";
+    page.insertBefore(hero, page.firstElementChild);
+  }
+  const successful = Number(data.stats.successful ?? 0);
+  const total = Number(data.stats.total ?? 0);
+  const successRate = total ? Math.round(successful / total * 100) : 100;
+  const pending = data.recent.filter((job) =>
+    ["review", "failed", "interrupted"].includes(job.status)).length;
+  const libraryCount = data.mediaStats.reduce((total, item) => total + item.successful, 0);
+  const storageFree = data.libraries.filter((library) => Number.isFinite(library.freeBytes));
+  const capacity = storageFree.reduce((total, library) => total + library.freeBytes, 0);
+  hero.innerHTML = `<div class="ds-backdrop-banner has-backdrop">
+    <div class="ds-backdrop-content">
+      <p class="eyebrow">SYSTEM OVERVIEW</p>
+      <h2>${escapeHtml(data.active?.title || data.active?.discLabel || "AutoDisc is ready")}</h2>
+      <p>${escapeHtml(data.active ? `Processing ${data.active.status.replaceAll("_", " ")}` : "Insert a disc and AutoDisc will explain every decision as it happens.")}</p>
+      <div class="ad-overview-grid">
+        ${StatusCard({ label: "Drive status", value: data.active ? "Working" : "Ready", detail: data.active?.discLabel || "Waiting for media", status: data.active ? "info" : "healthy", icon: "◉" })}
+        ${StatusCard({ label: "Success rate", value: `${successRate}%`, detail: `${successful} completed job${successful === 1 ? "" : "s"}`, status: successRate >= 90 ? "healthy" : "warning", icon: "✓" })}
+        ${StatusCard({ label: "Needs attention", value: pending, detail: "Reviews and recoverable issues", status: pending ? "warning" : "healthy", icon: "!" })}
+        ${StatusCard({ label: "Library growth", value: libraryCount, detail: "Successfully ingested items", status: "info", icon: "+" })}
+        ${StatusCard({ label: "Available storage", value: formatBytes(capacity), detail: `${storageFree.length} configured libraries`, status: capacity > 100 * 1024 ** 3 ? "healthy" : "warning", icon: "▰" })}
+      </div>
+    </div>
+  </div>`;
 }
 
 async function api(path, options = {}) {
@@ -82,7 +127,13 @@ function renderJob(job, fallbackStatus = "idle") {
       ? `Manual override active: ${job.classification.finalMediaType}.`
       : "No manual override."}`
     : "";
-  $("#job-detail").textContent = [jobDetail, classificationDetail].filter(Boolean).join(" · ");
+  const detail = $("#job-detail");
+  detail.innerHTML = job?.error
+    ? ErrorNotice([job.error, classificationDetail].filter(Boolean).join(" · "), { label: "Processing error" })
+    : job?.outputPath
+      ? `${PathDisplay(job.outputPath, "Output path")}${classificationDetail ? ` <span class="muted">${escapeHtml(classificationDetail)}</span>` : ""}`
+      : escapeHtml([jobDetail, classificationDetail].filter(Boolean).join(" · "));
+  detail.classList.toggle("has-error", Boolean(job?.error));
   const progress = Number(job?.progress || 0);
   $("#progress-bar").style.width = `${Math.max(0, Math.min(100, progress))}%`;
   $("#progress-label").textContent = status === "idle" ? "Waiting" : `${Math.round(progress)}%`;
@@ -126,9 +177,15 @@ function renderManualMusicMetadata(prompt) {
 
 function renderJobList(target, jobs, allowDelete = false) {
   if (!jobs.length) {
-    target.innerHTML = '<div class="empty-state">No discs have been processed yet.</div>';
+    target.innerHTML = EmptyStateView("No discs have been processed yet.");
     return;
   }
+  if (!allowDelete) {
+    target.classList.add("ad-media-grid");
+    target.innerHTML = jobs.map((job) => JobCard(job)).join("");
+    return;
+  }
+  target.classList.add("ad-media-grid");
   target.innerHTML = jobs.map((job) => {
     const title = escapeHtml(job.title || job.discLabel || "Unknown title");
     const when = new Date(job.startedAt).toLocaleString();
@@ -136,9 +193,6 @@ function renderJobList(target, jobs, allowDelete = false) {
     const duration = formatDuration(job.durationSeconds);
     const type = job.mediaType === "audio_cd" ? "Music CD" : "DVD";
     const isActive = ["inspecting", "ripping", "converting", "publishing"].includes(job.status);
-    const action = allowDelete && !isActive
-      ? `<button class="button danger remove-job" type="button" data-job-id="${escapeHtml(job.id)}" aria-label="Remove ${title} from history">Remove</button><button class="button danger forget-disc" type="button" data-job-id="${escapeHtml(job.id)}">Forget Disc</button>`
-      : "";
     const classification = job.classification;
     const mediaTypeOptions = [
       ["movie", "Movie"], ["tv_series", "TV Series"], ["music_album", "Music"], ["data_disc", "Data Disc"]
@@ -160,8 +214,47 @@ function renderJobList(target, jobs, allowDelete = false) {
         </form>
       </details>`
       : "";
-    return `<div class="list-row${action ? " with-actions" : ""}"><div class="list-title">${title}<span class="list-sub">${escapeHtml(type)} · ${escapeHtml(when)}</span></div><span>${escapeHtml(job.encoder || "—")}</span><span>${size}</span><span class="result ${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>${action}</div><div class="list-sub extra">${duration}${job.error ? ` · ${escapeHtml(job.error)}` : ""}${classificationControl}</div>`;
+    return `<div class="ds-history-item">${JobCard(job, { allowDelete: allowDelete && !isActive })}<div class="ds-history-details"><span>${escapeHtml(type)} · ${escapeHtml(when)}</span><span>${escapeHtml(size)} · ${escapeHtml(duration)}</span>${job.error ? ErrorNotice(job.error, { label: "Processing failed" }) : ""}${classificationControl}</div></div>`;
   }).join("");
+}
+
+function upgradeSettingsLayout() {
+  const form = $("#settings-form");
+  if (!form || form.dataset.designSystem === "applied") return;
+  const categories = [
+    ["General", ["update-card"]],
+    ["Automation", ["general-settings-card"]],
+    ["Metadata", ["integrations-settings-card", "LIBRARY METADATA"]],
+    ["Providers", ["lidarr-settings-card"]],
+    ["Review Centre", ["tv-metadata-settings", "TV Processing"]],
+    ["Storage", ["storage-output-card"]],
+    ["Security", ["advanced-admin-card"]],
+    ["Diagnostics", ["DIAGNOSTICS"]]
+  ];
+  const cards = [...form.querySelectorAll(":scope > .settings-card")];
+  const used = new Set();
+  const groups = categories.map(([name, markers], index) => {
+    const matching = cards.filter((card) => {
+      const text = card.textContent || "";
+      return markers.some((marker) => card.id === marker || card.classList.contains(marker) ||
+        text.includes(marker));
+    });
+    matching.forEach((card) => used.add(card));
+    return { name, matching, open: index === 0 };
+  });
+  for (const card of used) card.remove();
+  for (const group of groups) {
+    if (!group.matching.length) continue;
+    const details = document.createElement("details");
+    details.className = "settings-group";
+    details.open = group.open;
+    details.innerHTML = `<summary><span>${escapeHtml(group.name)}</span><span class="muted">${group.matching.length} section${group.matching.length === 1 ? "" : "s"} · View details</span></summary><div class="settings-group-content"></div>`;
+    const content = details.querySelector(".settings-group-content");
+    for (const card of group.matching) content.append(card);
+    const actions = form.querySelector(".form-actions");
+    form.insertBefore(details, actions || null);
+  }
+  form.dataset.designSystem = "applied";
 }
 
 document.addEventListener("submit", async (event) => {
@@ -239,9 +332,12 @@ function diagnosticClassification(value) {
 }
 
 function diagnosticPairs(entries) {
-  return `<dl class="diagnostic-pairs">${entries.map(([label, value]) =>
-    `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(diagnosticValue(value))}</dd></div>`
-  ).join("")}</dl>`;
+  return `<dl class="diagnostic-pairs">${entries.map(([label, value]) => {
+    const display = diagnosticValue(value);
+    const pathLike = /(?:path|directory|fingerprint|file|output|work|review|cache)/i.test(label) ||
+      /(?:[\\/].*[\\/])/.test(display);
+    return `<div><dt>${escapeHtml(label)}</dt><dd class="${pathLike ? "ds-path-value" : ""}"${pathLike ? ` title="${escapeHtml(display)}"` : ""}>${escapeHtml(display)}</dd></div>`;
+  }).join("")}</dl>`;
 }
 
 const DISK_TYPE_LABELS = { dvd: "DVD", bluray: "Blu-ray", audio_cd: "CD Audio", cdrom: "CD-ROM", mixed_mode: "Mixed Mode", unknown: "Unknown" };
@@ -420,11 +516,8 @@ function renderDiagnostics(payload) {
         ["Reason", (scoreEvent.data.reasons || []).join("; ") || "No failed criteria"]
       ])}
       <div class="diagnostic-criteria">${criteria.map((criterion) => `
-        <div class="${criterion.passed ? "criterion-pass" : "criterion-fail"}">
-          <b>${criterion.passed ? "✓" : "✗"} ${escapeHtml(criterion.id)}</b>
-          <span>${escapeHtml(criterion.explanation)}</span>
-          <small>Weight ${diagnosticConfidence(criterion.weight)} · Contribution ${diagnosticConfidence(criterion.contribution)}</small>
-        </div>`).join("") || '<p class="empty-state">Scorecard is not available for this disc.</p>'}</div>`;
+        ${EvidenceBadge(`${criterion.explanation} · Weight ${diagnosticConfidence(criterion.weight)} · Contribution ${diagnosticConfidence(criterion.contribution)}`, criterion.passed ? "positive" : "negative")}
+      `).join("") || EmptyStateView("Scorecard is not available for this disc.")}</div>`;
   } else {
     $("#diagnostics-classification").innerHTML = '<div class="empty-state">Classification has not been recorded for this disc.</div>';
   }
@@ -524,17 +617,21 @@ function renderDiagnostics(payload) {
     </div>`
   ).join("") : '<div class="empty-state">No metadata lookup event was recorded for this job.</div>';
 
-  $("#diagnostics-pipeline").innerHTML = events.length ? events.map((item, index) => {
+  const timelineItems = events.map((item, index) => {
     const next = events[index + 1];
     const start = Date.parse(item.at);
     const end = next ? Date.parse(next.at) : job?.finishedAt ? Date.parse(job.finishedAt) : Date.now();
     const elapsed = Number.isFinite(start) && Number.isFinite(end) ? formatDuration(Math.max(0, (end - start) / 1000)) : "Unavailable";
-    return `<div class="pipeline-event ${item.level === "error" ? "is-error" : item.level === "warn" ? "is-warning" : ""}">
-      <div><b>${escapeHtml(item.stage)}</b><span class="result">${escapeHtml(item.level)}</span></div>
-      <small>${escapeHtml(new Date(item.at).toLocaleString())} · ${escapeHtml(elapsed)} to next event</small>
-      <p>${escapeHtml(item.message)}</p>
-    </div>`;
-  }).join("") : '<div class="empty-state">No processing pipeline events have been recorded.</div>';
+    return {
+      title: item.stage.replaceAll("-", " "),
+      detail: `${item.message} · ${elapsed} to next event`,
+      when: new Date(item.at).toLocaleString(),
+      status: item.level === "error" ? "failed" : item.level === "warn" ? "warning" : "completed"
+    };
+  });
+  $("#diagnostics-pipeline").innerHTML = timelineItems.length
+    ? TimelineCard(timelineItems)
+    : EmptyStateView("No processing pipeline events have been recorded.");
   $("#diagnostics-log").innerHTML = events.length ? [...events].reverse().slice(0, 80).map((item) =>
     `<div class="diagnostic-log-row"><time>${escapeHtml(new Date(item.at).toLocaleTimeString())}</time><b class="${item.level === "error" ? "diagnostic-error" : item.level === "warn" ? "diagnostic-warning" : ""}">${escapeHtml(item.level)} · ${escapeHtml(item.stage)}</b><span>${escapeHtml(item.message)}</span></div>`
   ).join("") : '<div class="empty-state">Live job events will appear here as AutoDisc processes the disc.</div>';
@@ -560,12 +657,16 @@ function renderCapabilities(report) {
     `${report.osName} · Checked ${new Date(report.checkedAt).toLocaleString()}`;
   $("#capability-report").innerHTML = report.checks.map((check) => {
     const passed = check.status === "available";
-    return `<div class="${passed ? "criterion-pass" : "criterion-fail"}">
-      <b>${passed ? "✓" : "⚠"} ${escapeHtml(check.title)}</b>
-      <span>${escapeHtml(check.details)}</span>
-      ${check.status !== "available" && check.remediation.length
-        ? `<small>Steps: ${check.remediation.map((step) => escapeHtml(step)).join(" ")}</small>`
-        : ""}
+    const details = [check.details, ...(check.remediation || [])].filter(Boolean).join("\n\n");
+    return `<div class="capability-card">
+      ${StatusCard({
+        label: passed ? "Available" : "Attention",
+        value: check.title,
+        detail: passed ? check.details : "AutoDisc needs attention for this system capability.",
+        status: passed ? "healthy" : "warning",
+        icon: passed ? "✓" : "!"
+      })}
+      ${passed ? "" : ErrorNotice(details, { label: "Capability diagnostics", severity: "warning" })}
     </div>`;
   }).join("");
 }
@@ -590,7 +691,8 @@ async function refreshDashboard() {
   }
   const lastFinished = ["completed", "failed", "cancelled"].includes(data.state) ? data.recent[0] : null;
   renderJob(statusIsCurrent ? data.active || lastFinished : state.currentActiveJob, state.currentRuntimeStatus);
-  renderJobList($("#recent-list"), data.recent);
+  renderDashboardHero(data);
+  renderJobList($("#recent-list"), data.recent.slice(0, 6));
   renderLibraryHealth($("#library-dashboard-health"), data.libraries, false);
   await refreshChart(state.statsRange);
   if (requestId !== state.dashboardRequestId) return;
@@ -609,7 +711,7 @@ function renderStorageSummary(target, summary) {
     ["Published Media", "Excluded"]
   ];
   $(target).innerHTML = values.map(([label, value]) =>
-    `<div class="storage-summary-value"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`
+    MetricsCard({ label, value, detail: label === "Published Media" ? "Protected from cleanup" : "Application-owned storage", status: label === "Recoverable Storage" ? "info" : "neutral" })
   ).join("");
 }
 
@@ -654,15 +756,15 @@ const storageCleanupActions = {
 };
 
 function renderStorageCategories(categories) {
+  $("#storage-category-list").classList.add("ad-storage-grid");
   $("#storage-category-list").innerHTML = categories.map((category) => {
     const action = storageCleanupActions[category.id];
     const cleanupButton = action && category.reclaimableBytes > 0
       ? `<button class="button secondary" data-storage-cleanup="${escapeHtml(category.id)}">${escapeHtml(action)}</button>`
       : `<span class="muted">${category.id === "unmatched-tv-content" || category.id === "staged-rips" ? "Protected user media" : "Nothing to reclaim"}</span>`;
     return `<article class="storage-category">
-      <div><h3>${escapeHtml(category.name)}</h3><p>${category.itemCount} item${category.itemCount === 1 ? "" : "s"} · Last changed ${escapeHtml(formatStorageDate(category.lastModifiedAt))}</p></div>
-      <div><b>${escapeHtml(formatBytes(category.bytes))}</b><p>Storage used</p></div>
-      <div><b>${escapeHtml(formatBytes(category.reclaimableBytes))}</b><p>Reclaimable</p></div>
+      <div><p class="eyebrow">${escapeHtml(category.itemCount)} ITEMS</p><h3>${escapeHtml(category.name)}</h3><p>Last changed ${escapeHtml(formatStorageDate(category.lastModifiedAt))}</p></div>
+      <div class="ds-provider-metrics"><span><b>${escapeHtml(formatBytes(category.bytes))}</b>Storage used</span><span><b>${escapeHtml(formatBytes(category.reclaimableBytes))}</b>Reclaimable</span></div>
       ${cleanupButton}
     </article>`;
   }).join("");
@@ -696,8 +798,8 @@ async function loadStorageManager() {
     .slice(0, 10);
   $("#storage-largest-list").innerHTML = largest.length
     ? largest.map((item) => `<div class="storage-consumer">
-      <div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.category.replaceAll("-", " "))}${item.jobId ? ` · Job ${escapeHtml(item.jobId)}` : ""}</p></div>
-      <span>${escapeHtml(item.path || "Database cache")}</span>
+      <div><h3 class="ds-title" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h3><p>${escapeHtml(item.category.replaceAll("-", " "))}${item.jobId ? ` · Job ${escapeHtml(item.jobId)}` : ""}</p></div>
+      <span>${PathDisplay(item.path || "Database cache", "Storage path")}</span>
       <b>${escapeHtml(formatBytes(item.bytes))}</b>
     </div>`).join("")
     : '<div class="empty-state">No storage consumers were found.</div>';
@@ -781,6 +883,7 @@ async function loadDashboardAttention(dashboard) {
     return task.status !== "completed" && !fullyMatched;
   });
   const reviewItems = [...reviews.items, ...retryingReviews.items];
+  renderDashboardReviews(reviewItems.slice(0, 6));
   const reviewItemsComplete = reviewItems.length === reviews.summary.active;
   const failedItems = new Set(reviewItems
     .filter((item) => item.category === "metadata_issue" || item.category === "processing_failure")
@@ -835,6 +938,30 @@ async function loadDashboardAttention(dashboard) {
   });
 }
 
+function renderDashboardReviews(items) {
+  const recentCard = $("#recent-list")?.closest(".card");
+  const page = $("#page-dashboard");
+  if (!recentCard || !page) return;
+  let section = page.querySelector(".ad-recent-reviews");
+  if (!section) {
+    section = document.createElement("article");
+    section.className = "card ad-recent-reviews";
+    recentCard.insertAdjacentElement("afterend", section);
+  }
+  section.innerHTML = `<div class="card-heading"><div><p class="eyebrow">REVIEW CENTRE</p><h2>Recent reviews</h2></div><button class="text-button" data-page="tv-reviews">Open Review Centre →</button></div>
+    <div class="ad-review-grid">${items.length
+      ? items.map((item) => ReviewCard({
+        title: item.title || item.relatedDisc || "Disc needs attention",
+        subtitle: item.description || item.relatedDisc || "Review the analysis before continuing",
+        poster: item.metadata?.poster || item.poster || "",
+        confidence: item.confidence,
+        status: item.status || item.severity,
+        evidence: item.relatedDisc ? [item.relatedDisc] : [],
+        action: '<button class="button primary" data-page="tv-reviews">Review now</button>'
+      })).join("")
+      : EmptyStateView("No active reviews. AutoDisc is keeping everything on track.")}</div>`;
+}
+
 function scheduleDashboardAttention(dashboard) {
   clearTimeout(state.dashboardAttentionTimer);
   state.dashboardAttentionTimer = setTimeout(() => {
@@ -849,7 +976,7 @@ function renderLibraryHealth(target, libraries, allowCreate) {
   target.innerHTML = libraries.map((library) => {
     const ready = library.exists && library.writable;
     const label = !library.exists ? "Missing" : library.writable ? "Ready" : "Not writable";
-    return `<div class="library-health ${ready ? "ready" : "warning"}"><span>${ready ? "✓" : "⚠"} ${escapeHtml(names[library.type])} Library ${label}</span><span>${escapeHtml(library.path)} · Free space: ${formatBytes(library.freeBytes)}</span>${library.error ? `<small>${escapeHtml(library.error)}</small>` : ""}${allowCreate ? `<button class="button secondary create-library" data-library="${escapeHtml(library.type)}" type="button">${library.exists ? "Verify / repair folder" : "Create Folder"}</button>` : ""}</div>`;
+    return `<div class="library-health ${ready ? "ready" : "warning"}"><span>${ready ? "✓" : "⚠"} ${escapeHtml(names[library.type])} Library ${label}</span><span>${PathDisplay(library.path, "Library path")} · Free space: ${formatBytes(library.freeBytes)}</span>${library.error ? `<small>${escapeHtml(library.error)}</small>` : ""}${allowCreate ? `<button class="button secondary create-library" data-library="${escapeHtml(library.type)}" type="button">${library.exists ? "Verify / repair folder" : "Create Folder"}</button>` : ""}</div>`;
   }).join("");
 }
 
@@ -865,7 +992,7 @@ async function refreshHistory() {
 }
 
 function tvStat(label, value) {
-  return `<article class="card stat"><span class="muted">${escapeHtml(label)}</span><strong>${escapeHtml(value ?? "0")}</strong></article>`;
+  return MetricsCard({ label, value: value ?? "0", status: Number(value) > 0 ? "info" : "neutral" });
 }
 
 function confidenceLabel(band) {
@@ -966,10 +1093,17 @@ function renderTvMetadataProviders(providers) {
       not_configured: "Not configured",
       unverified: "Unverified"
     }[provider.health] || provider.health;
-    return `<section class="tv-metadata-provider">
-      <div class="card-heading"><div><h3>${escapeHtml(provider.name)}</h3><span class="provider-health ${escapeHtml(provider.health)}">${escapeHtml(healthLabel)}</span></div><span class="muted">${provider.lookupImplemented ? "Lookup enabled" : "Lookup unavailable"}</span></div>
-      <p class="hint">${escapeHtml(provider.healthMessage)}</p>
-      <p class="hint">Usage ${provider.usageCount} · Last successful lookup ${provider.lastSuccessfulLookup ? escapeHtml(new Date(provider.lastSuccessfulLookup).toLocaleString()) : "—"} · Last failure ${provider.lastFailure ? `${escapeHtml(provider.lastFailure)}${provider.lastFailureAt ? ` · ${escapeHtml(new Date(provider.lastFailureAt).toLocaleString())}` : ""}` : "—"}</p>
+    return `<section class="tv-metadata-provider ds-provider-configuration">
+      ${ProviderCard({
+        ...provider,
+        requests: provider.usageCount,
+        matches: provider.successfulLookupCount ?? 0,
+        failures: provider.failureCount ?? (provider.lastFailure ? 1 : 0),
+        averageLookupTimeMs: provider.averageLookupTimeMs ?? null,
+        healthLabel,
+        reasons: []
+      })}
+      <p class="hint">${provider.lastSuccessfulLookup ? `Last successful lookup ${escapeHtml(new Date(provider.lastSuccessfulLookup).toLocaleString())}. ` : ""}Last failure: ${provider.lastFailure ? escapeHtml(provider.lastFailure) : "None"}</p>
       <label class="check"><input class="tv-metadata-provider-enabled" type="checkbox" data-provider-id="${escapeHtml(provider.id)}"${provider.enabled ? " checked" : ""}> Enable provider for lookup</label>
       ${provider.apiKeyRequired ? `<label>API key<input class="tv-metadata-provider-key" type="password" autocomplete="off" data-provider-id="${escapeHtml(provider.id)}" placeholder="${provider.apiKeyConfigured ? "Leave blank to keep saved key" : "Enter API key"}"></label>
       <label class="check"><input class="tv-metadata-provider-clear" type="checkbox" data-provider-id="${escapeHtml(provider.id)}"> Clear saved API key</label>
@@ -1086,25 +1220,13 @@ function providerRows() {
 function providerUsageMarkup() {
   const rows = providerRows();
   if (!rows.length) return '<div class="empty-state">No metadata providers are registered.</div>';
-  return rows.map((provider) => `<div class="provider-card">
-      <div class="provider-card-head">
-        <b>${escapeHtml(provider.name)}</b>
-        <span class="muted">${escapeHtml(provider.mediaType)}</span>
-        <span class="provider-health ${provider.enabled ? "healthy" : "disabled"}">${provider.enabled ? "Enabled" : "Disabled"}</span>
-        <span class="provider-health ${provider.configured ? "healthy" : "not_configured"}">${provider.configured ? "Configured" : "Not configured"}</span>
-      </div>
-      ${provider.reasons.length ? `<p class="provider-reason">Reason: ${escapeHtml(provider.reasons.join("; "))}</p>` : ""}
-      <div class="provider-metrics">
-        <span>API key: ${escapeHtml(provider.apiKey)}</span>
-        <span>Requests ${provider.requests}</span>
-        <span>Matches ${provider.matches}</span>
-        <span>Skipped ${provider.skipped}</span>
-        <span>Failures ${provider.failures}</span>
-        <span>Avg lookup ${provider.averageLookupTimeMs === null ? "—" : `${provider.averageLookupTimeMs} ms`}</span>
-      </div>
-      ${provider.lastSkipReason ? `<p class="hint">Last skipped: ${escapeHtml(provider.lastSkipReason)}</p>` : ""}
-      <p class="hint">Last failure: ${provider.lastFailure ? escapeHtml(provider.lastFailure) : "—"}</p>
-    </div>`).join("");
+  return `<div class="ad-provider-grid">${rows.map((provider) =>
+    `${ProviderCard({
+      ...provider,
+      healthLabel: provider.configured ? "Configured" : "Setup needed",
+      healthMessage: provider.lastSkipReason || provider.lastFailure || provider.reasons.join("; ")
+    })}<p class="provider-telemetry-detail">Enabled: ${provider.enabled ? "Enabled" : "Disabled"} · Configured: ${provider.configured ? "Configured" : "Not configured"} · API key: ${escapeHtml(provider.apiKey)} · Requests ${provider.requests} · Matches ${provider.matches} · Skipped ${provider.skipped} · Failures ${provider.failures} · Last failure: ${provider.lastFailure ? escapeHtml(provider.lastFailure) : "—"}</p>`
+  ).join("")}</div>`;
 }
 
 function renderProviderRegistry() {
@@ -1520,7 +1642,7 @@ function renderTvPlanCard(plan, includeActions = false, recovery = null, include
       : "Unknown episode";
     return `<div class="tv-assignment ${assignment.confidenceBand}">
       <div><b>${escapeHtml(assignment.itemTitle || assignment.itemId)}</b><span class="list-sub">${escapeHtml(episodes)}</span></div>
-      <span class="confidence-pill ${assignment.confidenceBand}">${Math.round(assignment.confidence * 100)}% · ${escapeHtml(confidenceLabel(assignment.confidenceBand))}</span>
+      ${ConfidenceBadge(assignment.confidence, confidenceLabel(assignment.confidenceBand))}
       <span class="tv-assignment-source">${escapeHtml(tvAssignmentSource(
         assignment.assignmentMethod || (assignment.episodes.length ? "runtime-matching" : undefined), recovery
       ))}</span>
@@ -1535,7 +1657,7 @@ function renderTvPlanCard(plan, includeActions = false, recovery = null, include
   }).join("");
   return `<article class="tv-plan-card">
     <div class="tv-plan-heading"><div><span class="review-category">Needs User Decision</span><br><b>${escapeHtml(series)}</b><span class="list-sub">${escapeHtml(season)} · ${escapeHtml(disc)} · ${new Date(plan.createdAt).toLocaleString()}</span></div>
-    <span class="confidence-pill ${escapeHtml(plan.confidenceBand)}">${confidence}% · ${escapeHtml(confidenceLabel(plan.confidenceBand))}</span></div>
+    ${ConfidenceBadge(plan.confidence, confidenceLabel(plan.confidenceBand))}</div>
     <p>${plan.reviewReasons.map(escapeHtml).join(" · ") || "No additional review reasons."}</p>
     ${includeRecovery ? renderTvIdentifyActions(plan, recovery) : ""}
     ${assignments || '<div class="empty-state">No episode assignments were generated.</div>'}
@@ -2446,6 +2568,7 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
     ? item.metadata.movieCandidates.filter((candidate) =>
       candidate && typeof candidate.title === "string" && candidate.title.trim())
     : [];
+  const tvRecoverySuggested = item.metadata?.movieIdentificationEvidence?.tvRecoverySuggested === true;
   const awaitingConfirmation = item.status === "pending" && needsMovieConfirmation && !movieTitleConfirmed;
   const reviewCandidates = movieCandidates.map((candidate) => ({
     mediaType: "movie",
@@ -2459,7 +2582,7 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
   }));
   if (awaitingConfirmation) reviewJobUi.set(item.id, { candidates: reviewCandidates, selected: null });
   const actions = item.status === "pending"
-    ? `${item.discType !== "audio_cd" ? `<button class="button secondary review-job-action" data-action="reclassify-tv" data-id="${escapeHtml(item.id)}">This is a TV Disc</button>` : ""}
+    ? `${item.discType !== "audio_cd" ? `<button class="button secondary review-job-action" data-action="reclassify-tv" data-id="${escapeHtml(item.id)}">${tvRecoverySuggested ? "Switch To TV Workflow" : "This is a TV Disc"}</button>` : ""}
       ${awaitingConfirmation
       ? `<button class="button primary review-job-action" data-action="confirm-continue" data-id="${escapeHtml(item.id)}">${REVIEW_LABELS.confirmContinue}</button>`
       : `<button class="button secondary review-job-action" data-action="open" data-id="${escapeHtml(item.id)}">Edit Title</button>
@@ -2484,6 +2607,11 @@ function renderReviewJob(item, storage = {}, unified = undefined) {
       <p>✓ Disc volume name: ${escapeHtml(item.metadata.filesystemVolumeName || "Unavailable")}</p>
       ${movieCandidates.length ? `<p>✓ Metadata candidate: ${escapeHtml(movieCandidates[0].title)}</p>` : "<p>✗ No metadata candidates found</p>"}
       <p>✗ Confidence below threshold (${escapeHtml(Number(item.metadata.movieIdentificationEvidence?.confidence ?? 0).toFixed(2))} &lt; ${escapeHtml(Number(item.metadata.movieIdentificationEvidence?.minimumConfidence ?? 0).toFixed(2))})</p>
+      ${(item.metadata.movieIdentificationEvidence?.tvLabelEvidence?.seasonOrSeriesMatches || []).map((match) =>
+        `<p>✓ Disc label contains ${escapeHtml(match.text)}</p>`).join("")}
+      ${(item.metadata.movieIdentificationEvidence?.tvLabelEvidence?.discMatches || []).map((match) =>
+        `<p>✓ Disc label contains ${escapeHtml(match.text)}</p>`).join("")}
+      ${tvRecoverySuggested ? "<p>✓ TV label pattern detected. TV workflow recovery is available.</p>" : ""}
       <p>Action: ${movieTitleConfirmed ? "Title confirmed by user" : "Manual confirmation required"}</p>
       <p class="list-sub">Naming source: ${escapeHtml(item.metadata.namingSource || "Fallback")}</p>
     </section>` : ""}
@@ -3238,7 +3366,7 @@ function showPage(page, activeNavButton = null) {
   document.querySelectorAll(".nav-group").forEach((group) => {
     const active = Boolean(currentNavButton?.closest(".nav-group") === group);
     group.classList.toggle("active", active);
-    if (active) group.open = true;
+    group.open = active;
   });
   const pageTitles = {
     dashboard: "Dashboard",
@@ -4287,6 +4415,7 @@ $("#login-form").addEventListener("submit", async (event) => {
     });
     form.elements.namedItem("password").value = "";
     loginDialog.close();
+    notify("");
     $("#login-error").textContent = "";
     if (login.passwordChangeRequired) {
       passwordChangeDialog.showModal();
@@ -4307,11 +4436,16 @@ $("#password-change-form").addEventListener("submit", async (event) => {
   try {
     await api("/api/v1/account/password", {
       method: "POST",
-      body: JSON.stringify({ password: values.get("password"), confirmPassword: values.get("confirmPassword") })
+      body: JSON.stringify({
+        currentPassword: values.get("currentPassword"),
+        password: values.get("password"),
+        confirmPassword: values.get("confirmPassword")
+      })
     });
     form.reset();
     $("#password-change-error").textContent = "";
     passwordChangeDialog.close();
+    notify("");
     await loadSettings();
     await refreshDashboard();
     updateStreams();
@@ -4326,6 +4460,7 @@ $("#logout").addEventListener("click", async () => {
 });
 
 async function initialize() {
+  upgradeSettingsLayout();
   try {
     const health = await api("/api/health");
     const notices = [];
@@ -4337,8 +4472,13 @@ async function initialize() {
     }
     const status = await api("/api/v1/status");
     if (notices.length) {
-      $("#warning").textContent = notices.join(" ");
-      $("#warning").classList.remove("hidden");
+      const warning = $("#warning");
+      warning.innerHTML = ErrorNotice(notices.join("\n\n"), {
+        label: "System dependencies need attention",
+        severity: "warning"
+      });
+      warning.classList.add("system-warning");
+      warning.classList.remove("hidden");
     }
     await refreshDashboard();
     updateStreams();

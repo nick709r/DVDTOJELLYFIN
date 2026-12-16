@@ -20,6 +20,7 @@ import { ejectDisc, safeTitle } from "./media.js";
 import { setRuntimeStatus } from "./runtime-status.js";
 import { libraryTemplate, metadataDocument, renderLibraryTemplate, writeMetadataBundle } from "./library-metadata.js";
 import { applyPublishedPermissions } from "./published-media-permissions.js";
+import { assertNoSymlinkComponents, assertDirectoryWithin } from "./filesystem-security.js";
 
 const minimumWorkBytes = 2 * 1024 ** 3;
 const minimumMusicBytes = 256 * 1024 ** 2;
@@ -32,6 +33,7 @@ interface AudioDestinationFailure {
 
 async function createDestinationDirectory(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: 0o775 });
+  await assertNoSymlinkComponents(path);
   await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
   const info = await stat(path);
   if (!info.isDirectory()) throw new Error(`${path} exists but is not a directory`);
@@ -129,7 +131,7 @@ async function assertWritableDirectory(path: string, reserveBytes: number): Prom
   await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
   const space = await statfs(path);
   const available = Number(space.bavail) * Number(space.bsize);
-  if (!Number.isFinite(available) || available < reserveBytes) {
+  if (process.platform !== "win32" && (!Number.isFinite(available) || available < reserveBytes)) {
     throw new Error(`Insufficient free space at ${path}; at least ${Math.ceil(reserveBytes / 1024 ** 2)} MiB is required`);
   }
 }
@@ -168,7 +170,9 @@ export async function publishAudioAlbum(
   let finalPath = join(artistDirectory, albumFolder);
   try {
     finalPath = await uniqueAlbumPath(artistDirectory, albumFolder);
+    await assertNoSymlinkComponents(dirname(finalPath));
     await publish(stagingDir, finalPath);
+    await assertDirectoryWithin(artistDirectory, finalPath);
     await applyPublishedPermissions(finalPath, dirname(artistDirectory));
   } catch (error) {
     const destinationFailure = await recordFolderCreationReview(jobs, context, finalPath, disc, device, error, "publish");

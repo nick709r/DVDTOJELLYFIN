@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.7.0-4c9aff">
+  <img alt="version" src="https://img.shields.io/badge/version-2.8.8-4c9aff">
   <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A522-3c873a">
   <img alt="platform" src="https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20systemd-lightgrey">
   <img alt="media" src="https://img.shields.io/badge/media-Movies%20%C2%B7%20TV%20%C2%B7%20Music-8a63d2">
@@ -425,6 +425,32 @@ TypeScript on Fastify and SQLite for the backend; a dependency-free vanilla Java
 ## Release history
 
 Highlights. The complete per-version log is in [docs/RELEASE-HISTORY.md](./docs/RELEASE-HISTORY.md).
+
+### Version 2.8.8
+
+- Completed an application-wide polish pass for Dashboard, Review Centre, History, Storage, Diagnostics, Metadata and Settings.
+- Added consistent card sizing, gutters, typography, badge placement, button alignment, section spacing and equal-height dashboard layouts.
+- Improved long-title wrapping and clamping, filesystem-path ellipsis/full-path reveal, status badges and expandable error presentation.
+- Added 390-pixel mobile, tablet and desktop overflow checks and regression coverage for titles, paths and errors.
+- Closed all open code-scanning findings across authentication, setup, sessions, cookies, password changes, request limits, SSRF, path handling, symlinks, DOM rendering and updater integrity.
+- Added normalized absolute-form URL handling, loopback-only first-run binding, live status/metrics session revalidation and secure cookie attributes.
+- Added stronger administrator passwords, current-password verification, timing-safe login checks and default/route rate limiting.
+- Added symlink-aware configured-directory validation, Lidarr destination protections, immutable-commit update downloads and hardened updater diagnostics/request files.
+- Added a repository CodeQL workflow for push, pull-request and scheduled analysis, manual workflow dispatch and advanced-SARIF setup.
+- Updated the dependabot semver dependency to 7.8.6.
+- Added or updated security, password, Lidarr, updater, UI, theme and review-processing regression tests.
+
+### Version 2.8.0
+
+- Added an application-wide AutoDisc design system based on Review Centre 3.0, with shared media, artwork, confidence, evidence, provider, progress, review, job and timeline components.
+- Redesigned Dashboard, Metadata, Diagnostics, Storage Manager, History and Settings around visual cards, artwork, progressive disclosure and explainable automation.
+- Unified responsive, keyboard, focus, motion and confidence presentation across the application without changing APIs, settings, workflows or database structure.
+
+### Version 2.7.1
+
+- Fixed TV disc labels such as `Season 1`, `Series 14`, `S05` and numbered disc markers overriding movie runtime heuristics.
+- Added explainable label evidence and filesystem-volume-name detection, plus a direct **Switch To TV Workflow** recovery action for failed movie identification.
+- Preserved staged media, metadata, analysis, evidence and artwork when reclassifying a movie review as TV.
 
 ### Version 2.7.0
 
